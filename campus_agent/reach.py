@@ -2,7 +2,7 @@
 
 两条路，都不依赖网页开着，也不用装 App：
 1. 日历订阅（webcal）：每个账号一个私密订阅地址，系统日历（iOS / macOS / Outlook / Google）订阅后定时拉取，
-   截止、点墨、课表与已排的落笔块都带闹钟，由手机日历自己在锁屏上响；清单改了，订阅也跟着变。
+   截止、突发、课表与已排的落笔块都带闹钟，由手机日历自己在锁屏上响；清单改了，订阅也跟着变。
 2. 手机推送（webhook）：截止临近、每天早上的今日安排，推到用户自己的 Server酱（微信）、企业微信群机器人、
    飞书、钉钉或 Bark（iOS）。按地址自动识别格式。
 
@@ -202,7 +202,7 @@ def ics_feed(snapshot: dict[str, Any] | None, *, now_ms: int, lead: int = DEFAUL
         counts["deadlines" if deadline else "events"] += 1
         end = t["at"] if deadline else (t["end"] or t["at"] + 3600000)
         start = t["at"] - 15 * 60000 if deadline else t["at"]
-        summary = f"截止｜{t['title']}" if deadline else f"{'约定' if t['kind'] == 'appointment' else '点墨'}｜{t['title']}"
+        summary = f"截止｜{t['title']}" if deadline else f"{'约定' if t['kind'] == 'appointment' else '突发'}｜{t['title']}"
         lines += ["BEGIN:VEVENT", f"UID:{t['id']}-{t['at']}@sixu.marshal", f"DTSTAMP:{_stamp(now_ms)}", f"DTSTART:{_stamp(start)}", f"DTEND:{_stamp(end)}", f"SUMMARY:{_escape(summary)}"]
         if t.get("location"):
             lines.append(f"LOCATION:{_escape(t['location'])}")

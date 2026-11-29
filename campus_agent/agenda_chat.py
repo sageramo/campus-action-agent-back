@@ -94,7 +94,29 @@ ANSWER_SYSTEM = """你是司序，在研磨里用后端工具返回的真实校�
 5. 语气自然、简洁、有同理心，控制在 2–5 句，不用 Markdown 列表堆砌。
 只输出 JSON 对象 {"reply":"回复内容"}。"""
 
-ALLOWED_CHAT_KEYS = {"mode", "messages", "snapshot", "now"}
+ALLOWED_CHAT_KEYS = {"mode", "messages", "snapshot", "now", "profile"}
+
+
+def _compact_profile(raw: object) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in ("major", "grade", "stage", "constraints"):
+        val = str(raw.get(key) or "").strip()[:120]
+        if val:
+            out[key] = val
+    for key in ("primary_goals", "interests", "preferred_focus_slots"):
+        vals = [str(v).strip()[:60] for v in (raw.get(key) or []) if str(v).strip()][:6]
+        if vals:
+            out[key] = vals
+    facts = [
+        str(f.get("text") if isinstance(f, dict) else f).strip()[:100]
+        for f in (raw.get("memory_facts") or [])
+        if (isinstance(f, dict) and f.get("confirmed", True) and str(f.get("text") or "").strip()) or (isinstance(f, str) and f.strip())
+    ][:10]
+    if facts:
+        out["memory_facts"] = facts
+    return out or None
 
 
 def _validate_messages(messages: object) -> list[dict[str, str]]:
@@ -692,9 +714,12 @@ def agenda_chat(payload: dict) -> dict:
     if now_raw is not None:
         _instant(now_raw, "now")
 
+    user_profile = _compact_profile(payload.get("profile"))
+
     # Backwards-compatible pure read-only chat (agenda_chat_v1) when snapshot is not provided.
     if not has_snapshot:
-        result = chat_json(SYSTEM, json.dumps(messages, ensure_ascii=False), max_tokens=550)
+        chat_in: Any = {"messages": messages, "user_profile": user_profile} if user_profile else messages
+        result = chat_json(SYSTEM, json.dumps(chat_in, ensure_ascii=False), max_tokens=550)
         return {"reply": _require_reply(result)}
 
     validate_snapshot_v3(snapshot)
@@ -702,11 +727,13 @@ def agenda_chat(payload: dict) -> dict:
     now_local = now_dt.astimezone(get_zone())
     now_iso = now_local.isoformat()
 
-    step1_input = {
+    step1_input: dict[str, Any] = {
         "now": now_iso,
         "now_weekday": WEEKDAY_LABELS[now_local.isoweekday() - 1],
         "messages": messages,
     }
+    if user_profile:
+        step1_input["user_profile"] = user_profile
     first = chat_json(TOOL_SYSTEM, json.dumps(step1_input, ensure_ascii=False), max_tokens=650)
     if not isinstance(first, dict):
         raise ExtractionServiceError("聊天模型没有返回可用的回复。", 502, "model_invalid_chat")

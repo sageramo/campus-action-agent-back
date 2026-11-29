@@ -23,3 +23,9 @@ services:
         sync: false
       - key: SIXU_MODEL_EXTRACTION_ENABLED
         sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SIXU_CRON_SECRET
+        sync: false
+      - key: SIXU_ENABLE_SCHEDULER
+        value: "0"

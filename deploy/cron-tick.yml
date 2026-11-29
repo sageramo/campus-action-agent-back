@@ -1,0 +1,32 @@
+name: Sixu Proactive Cron Tick
+
+on:
+  schedule:
+    # Run hourly at minute 10 UTC (08:10, 09:10, ..., 20:10 Beijing time)
+    - cron: '10 * * * *'
+    # Weekly review every Sunday 12:00 UTC (20:00 Beijing time)
+    - cron: '0 12 * * 0'
+  workflow_dispatch:
+    inputs:
+      job:
+        description: 'Job type: all | sense | deadlines | weekly_report'
+        required: false
+        default: 'all'
+
+jobs:
+  cron-tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger backend proactive tick
+        env:
+          API_BASE: ${{ secrets.SIXU_API_BASE }}
+          CRON_SECRET: ${{ secrets.SIXU_CRON_SECRET }}
+        run: |
+          JOB="${{ github.event.inputs.job || 'all' }}"
+          if [ "${{ github.event.schedule }}" = "0 12 * * 0" ]; then
+            JOB="weekly_report"
+          fi
+          curl -fsS -X POST "${API_BASE}/api/v3/cron/tick" \
+            -H "Content-Type: application/json" \
+            -H "X-Sixu-Cron-Secret: ${CRON_SECRET}" \
+            -d "{\"job\":\"${JOB}\"}"

@@ -32,6 +32,7 @@ from .storage import (
     utc_now_iso,
 )
 from .time_utils import get_zone
+from . import reach
 
 VALID_SUB_KINDS = {"rss", "atom", "html_links", "json_feed"}
 _SCHEDULER_LOCK = threading.Lock()
@@ -382,7 +383,50 @@ def scan_user_deadlines(user: dict[str, Any], *, now_iso: str | None = None) -> 
             )
             if inserted:
                 created += 1
+                webhook = reach.push_settings(load_user_profile_bundle(user["id"])[0])["webhook_url"]
+                if webhook:
+                    reach.deliver(webhook, title[:60], summary, sender=_PUSH_SENDER)
     return {"alerts": created}
+
+
+# 测试里换成假的发送器；线上为 None，走 reach 的默认发送。
+_PUSH_SENDER: Callable[[str, bytes], None] | None = None
+
+
+def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str, int]:
+    """每小时一轮：北京时间 7 点那轮推今日安排；任何一轮推 3 小时内要截止或开始的事。只对设了推送地址的人做。"""
+    settings = reach.push_settings(load_user_profile_bundle(user["id"])[0])
+    url = settings["webhook_url"]
+    if not url:
+        return {"pushed": 0}
+    ws = get_workspace(user)
+    snap = ws.get("snapshot") if isinstance(ws.get("snapshot"), dict) else None
+    zone = get_zone()
+    now_dt = _instant(now_iso, "now").astimezone(zone) if now_iso else datetime.now(zone)
+    now_ms = int(now_dt.timestamp() * 1000)
+    now_str = now_dt.replace(microsecond=0).isoformat()
+    pushed = 0
+    if settings["digest"] and now_dt.hour == reach.DIGEST_HOUR:
+        digest = reach.daily_digest(snap, now_ms)
+        if digest:
+            title, text = digest
+            if insert_inbox_item_if_new(
+                item_id=f"inb-{secrets.token_hex(6)}", user_id=user["id"], item_kind="daily_digest", title=title[:100], summary=text[:240],
+                payload_json=json.dumps({"text": text}, ensure_ascii=False), source_key=f"digest:{now_dt.date().isoformat()}", relevance_score=70, now=now_str,
+            ):
+                ok, _ = reach.deliver(url, title, text, sender=_PUSH_SENDER)
+                pushed += int(ok)
+    if settings["soon"]:
+        for t in reach.soon_items(snap, now_ms):
+            title, text = reach.soon_text(t, now_ms)
+            if insert_inbox_item_if_new(
+                item_id=f"inb-{secrets.token_hex(6)}", user_id=user["id"], item_kind="reminder", title=title[:100], summary=text[:240],
+                payload_json=json.dumps({"target_id": t["id"], "at": t["at"], "kind": t["kind"]}, ensure_ascii=False),
+                source_key=f"soon:{t['id']}:{t['at']}", relevance_score=90, now=now_str,
+            ):
+                ok, _ = reach.deliver(url, title, text, sender=_PUSH_SENDER)
+                pushed += int(ok)
+    return {"pushed": pushed}
 
 
 def save_weekly_report_to_inbox(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str, Any]:
@@ -449,12 +493,13 @@ def resolve_inbox_item(user: dict[str, Any], item_id: str, action: object) -> di
 
 def run_cron_tick(*, job: str = "all", user: dict[str, Any] | None = None, fetcher: Callable[[str], str] | None = None, now_iso: str | None = None) -> dict[str, Any]:
     users = [user] if user is not None else list_all_users()
-    if job not in {"all", "sense", "deadlines", "weekly_report"}:
-        raise ValueError("job 只能是 all、sense、deadlines 或 weekly_report")
+    if job not in {"all", "sense", "deadlines", "weekly_report", "reach"}:
+        raise ValueError("job 只能是 all、sense、deadlines、reach 或 weekly_report")
     subs_checked = 0
     opportunities = 0
     alerts = 0
     reports = 0
+    pushes = 0
     for u in users:
         if job in {"all", "sense"}:
             res = sense_user_subscriptions(u, fetcher=fetcher, now_iso=now_iso)
@@ -463,6 +508,8 @@ def run_cron_tick(*, job: str = "all", user: dict[str, Any] | None = None, fetch
         if job in {"all", "deadlines"}:
             res = scan_user_deadlines(u, now_iso=now_iso)
             alerts += res["alerts"]
+        if job in {"all", "reach"}:
+            pushes += reach_user(u, now_iso=now_iso)["pushed"]
         if job == "weekly_report":
             res = save_weekly_report_to_inbox(u, now_iso=now_iso)
             if res.get("inbox_saved"):
@@ -475,6 +522,7 @@ def run_cron_tick(*, job: str = "all", user: dict[str, Any] | None = None, fetch
         "opportunities_created": opportunities,
         "deadline_alerts_created": alerts,
         "weekly_reports_created": reports,
+        "pushes_sent": pushes,
     }
 
 

@@ -56,7 +56,7 @@ def default_profile() -> dict[str, Any]:
         "constraints": "",
         "preferred_focus_slots": ["chen", "bu"],
         "memory_facts": [],
-        "push_channel": {"webhook_url": "", "email_enabled": False},
+        "push_channel": {"webhook_url": "", "email_enabled": False, "digest": True, "soon": True, "feed_version": 0, "lead_minutes": 30},
     }
 
 
@@ -95,9 +95,21 @@ def normalize_profile(raw: object) -> dict[str, Any]:
         base["memory_facts"] = facts
     push = raw.get("push_channel")
     if isinstance(push, dict):
+        try:
+            feed_version = max(0, min(10_000, int(push.get("feed_version") or 0)))
+        except (TypeError, ValueError):
+            feed_version = 0
+        try:
+            lead = int(push.get("lead_minutes") or 30)
+        except (TypeError, ValueError):
+            lead = 30
         base["push_channel"] = {
             "webhook_url": _clean_str(push.get("webhook_url"), 300),
             "email_enabled": bool(push.get("email_enabled", False)),
+            "digest": push.get("digest", True) is not False,
+            "soon": push.get("soon", True) is not False,
+            "feed_version": feed_version,
+            "lead_minutes": lead if lead in (10, 15, 30, 60, 120) else 30,
         }
     return base
 

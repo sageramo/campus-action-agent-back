@@ -51,6 +51,7 @@ from .proactive import (
     save_weekly_report_to_inbox,
     start_background_scheduler,
 )
+from .reach_api import feed_for_token, reach_state, test_push, update_reach_settings
 from .replan import ReplanConflictError, generate_five_minute_starter, parse_state_change, replan_confirm, replan_preview
 from .storage import init_db, storage_status
 from .timetable import recognize_timetable
@@ -172,7 +173,27 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                 },
             )
         if path == "/api/health":
-            return json_response(self, {"ok": True, "name": "司序·知所先后 API", "version": __version__, "capabilities": ["notice_candidates", "snapshot_v2", "model_notice_candidates_v1", "partial_fixed_start_v1", "bounded_planning_v1", "source_condition_guards_v1", "reminder_consolidation_v1", "date_reminder_folding_v1", "pending_event_supplement_v1", "attendance_requirement_folding_v1", "time_layers_v3", "timetable_v3", "timetable_image_v3", "appointments_v3", "conflict_strategies_v1", "end_estimate_v1", "public_model_access_v1", "strategy_advice_v1", "personal_reminders_v1", "agenda_chat_v1", "agenda_time_validation_v1", "exact_solver_v1", "notice_diff_v1", "capacity_calibration_v1", "privacy_group_coord_v1", "separate_clock_now_v1", "focus_cognitive_scheduling_v1", "replan_loop_v1", "starter_material_v1", "capacity_plan_v1", "agenda_chat_tools_v1", "agenda_chat_proposals_v1", "notice_image_v1", "auth_accounts_v1", "cloud_sync_v1", "agent_memory_v1", "goal_decompose_v1", "scenario_simulate_v1", "proactive_sensing_v1", "cron_scheduler_v1", "weekly_report_v1"], "model_extraction": extraction_service_status(), "timetable_model": deepseek_status(), "model_access": PUBLIC_MODEL_GATE.status(), "storage": storage_status()})
+            return json_response(self, {"ok": True, "name": "司序·知所先后 API", "version": __version__, "capabilities": ["notice_candidates", "snapshot_v2", "model_notice_candidates_v1", "partial_fixed_start_v1", "bounded_planning_v1", "source_condition_guards_v1", "reminder_consolidation_v1", "date_reminder_folding_v1", "pending_event_supplement_v1", "attendance_requirement_folding_v1", "time_layers_v3", "timetable_v3", "timetable_image_v3", "appointments_v3", "conflict_strategies_v1", "end_estimate_v1", "public_model_access_v1", "strategy_advice_v1", "personal_reminders_v1", "agenda_chat_v1", "agenda_time_validation_v1", "exact_solver_v1", "notice_diff_v1", "capacity_calibration_v1", "privacy_group_coord_v1", "separate_clock_now_v1", "focus_cognitive_scheduling_v1", "replan_loop_v1", "starter_material_v1", "capacity_plan_v1", "agenda_chat_tools_v1", "agenda_chat_proposals_v1", "notice_image_v1", "auth_accounts_v1", "cloud_sync_v1", "agent_memory_v1", "goal_decompose_v1", "scenario_simulate_v1", "proactive_sensing_v1", "cron_scheduler_v1", "weekly_report_v1", "calendar_feed_v1", "push_reach_v1"], "model_extraction": extraction_service_status(), "timetable_model": deepseek_status(), "model_access": PUBLIC_MODEL_GATE.status(), "storage": storage_status()})
+        if path.startswith("/api/v3/calendar/feed/") and path.endswith(".ics"):
+            # 系统日历订阅：日历 App 带不了 Authorization 头，所以口令在地址里（HMAC 签名，可在设置里作废换新）。
+            text = feed_for_token(path[len("/api/v3/calendar/feed/"):-len(".ics")])
+            if text is None:
+                return json_response(self, {"error": "订阅地址无效或已作废"}, 404)
+            body = text.encode("utf-8")
+            self.send_response(200)
+            write_cors(self)
+            self.send_header("Content-Type", "text/calendar; charset=utf-8")
+            self.send_header("Content-Disposition", 'inline; filename="sixu.ics"')
+            self.send_header("Cache-Control", "no-cache, max-age=0")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return None
+        if path == "/api/v3/reach":
+            try:
+                return json_response(self, reach_state(require_user(self.headers.get("Authorization"))))
+            except AuthError as exc:
+                return json_response(self, {"error": str(exc), "code": exc.code, **exc.details}, exc.status)
         if path in {"/api/v3/auth/me", "/api/v3/workspace", "/api/v3/agent/profile", "/api/v3/agent/subscriptions", "/api/v3/agent/inbox"}:
             try:
                 user = require_user(self.headers.get("Authorization"))
@@ -243,7 +264,7 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
             if inner and "/" not in inner:
                 resolve_item_id = inner
         core_routes = {"/api/parse", "/api/conflicts", "/api/v2/calculate", "/api/v2/extract", "/api/v2/plan", "/api/v3/calendar", "/api/v3/extract", "/api/v3/timetable", "/api/v3/estimate-end", "/api/v3/advise", "/api/v3/chat", "/api/v3/solve", "/api/v3/notice-diff", "/api/v3/calibrate-capacity", "/api/v3/group/export-mask", "/api/v3/group/coordinate", "/api/v3/replan/parse-state", "/api/v3/replan/preview", "/api/v3/replan/confirm", "/api/v3/starter", "/api/v3/capacity/plan"}
-        cloud_routes = {"/api/v3/auth/register", "/api/v3/auth/login", "/api/v3/auth/logout", "/api/v3/workspace/sync", "/api/v3/agent/profile", "/api/v3/agent/decompose-goal", "/api/v3/agent/simulate", "/api/v3/agent/weekly-report", "/api/v3/agent/subscriptions", "/api/v3/agent/run-now", "/api/v3/cron/tick"}
+        cloud_routes = {"/api/v3/reach/settings", "/api/v3/reach/test", "/api/v3/auth/register", "/api/v3/auth/login", "/api/v3/auth/logout", "/api/v3/workspace/sync", "/api/v3/agent/profile", "/api/v3/agent/decompose-goal", "/api/v3/agent/simulate", "/api/v3/agent/weekly-report", "/api/v3/agent/subscriptions", "/api/v3/agent/run-now", "/api/v3/cron/tick"}
         if parsed.path not in core_routes and parsed.path not in cloud_routes and resolve_item_id is None:
             return json_response(self, {"error": "unknown endpoint"}, 404)
         budget_acquired = False
@@ -303,6 +324,10 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                 result = sync_workspace(require_user(auth_header), payload)
             elif parsed.path == "/api/v3/agent/profile":
                 result = update_user_profile(require_user(auth_header), payload)
+            elif parsed.path == "/api/v3/reach/settings":
+                result = update_reach_settings(require_user(auth_header), payload)
+            elif parsed.path == "/api/v3/reach/test":
+                result = test_push(require_user(auth_header), payload)
             elif parsed.path == "/api/v3/agent/subscriptions":
                 result = create_subscription(require_user(auth_header), payload)
             elif resolve_item_id is not None:

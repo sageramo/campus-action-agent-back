@@ -268,7 +268,7 @@ def deliver_webhook(url: str, title: str, summary: str) -> bool:
         return False
     try:
         checked = validate_public_url(url, verify_dns=True)
-        body = json.dumps({"title": title, "summary": summary, "source": "司序·司策"}, ensure_ascii=False).encode("utf-8")
+        body = json.dumps({"title": title, "summary": summary, "source": "司序·题跋"}, ensure_ascii=False).encode("utf-8")
         req = Request(checked, data=body, headers={"Content-Type": "application/json; charset=utf-8"}, method="POST")
         with urlopen(req, timeout=8):
             return True

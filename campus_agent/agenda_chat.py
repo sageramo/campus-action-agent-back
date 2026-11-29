@@ -57,14 +57,16 @@ TOOL_SYSTEM = """你是司序，在研磨里帮大学生用最省事的自然语
 {"tool":"plan_activities","arguments":{"scope":"today|tomorrow|weekend|next_weekend|weekday|week|next","weekday_index":null,"weekday_next":false,"from":null,"to":null,"activities":[{"title":"活动名","minutes":240,"category":"study|club|leisure|rest|other","splittable":false,"min_block_minutes":60,"preferred":"weekend|morning|afternoon|evening|daytime|any"}],"reserve_rest_minutes":0}}
 
 工具 3：propose_items
-用途：当用户用自然语言要新增一项或多项日程、约定、点墨活动、截止任务或个人待办时（如“下周二下午三点前交大创PPT，大概三小时，顺便周五晚上和室友吃火锅”“帮我记下明天两点半答辩”“提醒我周六复习高数”），翻译成结构化草案供确定性引擎校验并生成一键确认卡。
+用途：当用户用自然语言要新增一项或多项日程、约定、突发活动、截止任务、个人任务、不定时的待办或长远目标时（如“下周二下午三点前交大创PPT，大概三小时，顺便周五晚上和室友吃火锅”“帮我记下明天两点半答辩”“提醒我周六复习高数”），翻译成结构化草案供确定性引擎校验并生成一键确认卡。
 输出格式：
-{"tool":"propose_items","arguments":{"items":[{"kind":"temporary|appointment|deadline|personal","title":"简明事项名","start_at":"YYYY-MM-DDTHH:MM:SS+08:00 或 null","end_at":"ISO 或 null","deadline_at":"ISO 或 null","earliest_start_at":"ISO 或 null","estimate_minutes":null,"location":null}]}}
-四类严格区分：
-- temporary（点墨）：外部安排、到点必须到场的校园活动/讲座/考试/答辩/面试/路演/集体会议（填 start_at，没说结束就留 null，绝不瞎编结束时间）；
+{"tool":"propose_items","arguments":{"items":[{"kind":"temporary|appointment|deadline|personal|todo|goal","title":"简明事项名","horizon":"week|month|term 或 null（仅 goal 用）","start_at":"YYYY-MM-DDTHH:MM:SS+08:00 或 null","end_at":"ISO 或 null","deadline_at":"ISO 或 null","earliest_start_at":"ISO 或 null","estimate_minutes":null,"location":null}]}}
+六类严格区分（前四类是「落笔」，定了时间、排进时序山水；后两类是「点墨」，不定时）：
+- temporary（突发）：外部安排、到点必须到场的校园活动/讲座/考试/答辩/面试/路演/集体会议（填 start_at，没说结束就留 null，绝不瞎编结束时间）；
 - appointment（约定）：用户自己跟自己或朋友定下来的固定时段（如吃火锅、看电影、取快递、约自习，填 start_at 与可选 end_at）；
 - deadline（截止之事）：有外部或明确交付节点的任务（如交作业、交大创PPT、填报名表，填 deadline_at）；
-- personal（个人任务）：用户给自己立的弹性待办（如复习高数、背单词、洗衣服、买日用品，填 deadline_at，若指定某天做则同时填当天 00:00:00+08:00 到 23:59:00+08:00 或对应上午/下午/晚上时段）。
+- personal（个人任务）：用户给自己立、并说了哪天或什么时候做的事（如“周六复习高数”“明晚洗衣服”，填 deadline_at，若指定某天做则同时填当天 00:00:00+08:00 到 23:59:00+08:00 或对应上午/下午/晚上时段）；
+- todo（待办）：想做但没说哪天、几点的小事（如“记一下买牙膏”“要找导师聊聊”），时间字段全部填 null；
+- goal（目标）：一周、一个月或一学期的志向，不是某天要做的具体事（如“这学期过六级”“本月读完三篇论文”“这周把实验报告写完”），填 horizon=week/month/term，其余时间字段 null。
 所有相对日期严格以输入里的 now 和 now_weekday 为基准换算。
 
 工具 4：propose_update
@@ -364,6 +366,11 @@ def _build_add_items_proposal(
             "截止之事": ("task", "deadline"),
             "personal": ("task", "personal"),
             "个人任务": ("task", "personal"),
+            "突发": ("event", "temporary"),
+            "todo": ("task", "todo"),
+            "待办": ("task", "todo"),
+            "goal": ("goal", "goal"),
+            "目标": ("goal", "goal"),
         }
         mapped = kind_map.get(raw_kind)
         title = str(entry.get("title") or "").strip()[:200]
@@ -372,7 +379,16 @@ def _build_add_items_proposal(
         bucket, layer_kind = mapped
         location = str(entry.get("location") or "").strip()[:100] or None
         evidence = [{"field": "title", "origin": "source_text", "source_id": source["id"], "quote": user_text[:200]}]
-        notes = (["个人任务"] if layer_kind == "personal" else []) + ["由司序语义理解生成草案，经用户确认记入"]
+        notes = (["个人任务"] if layer_kind in {"personal", "todo"} else []) + ["由司序语义理解生成草案，经用户确认记入"]
+
+        if bucket == "goal":
+            # 点墨 · 目标：不进清单快照，由网页记进青云之志。
+            horizon = str(entry.get("horizon") or "").strip().lower()
+            summary_items.append({"kind": "goal", "layer": "goal", "title": title, "horizon": horizon if horizon in {"week", "month", "term"} else "month"})
+            continue
+        if bucket == "task" and layer_kind == "todo":
+            # 点墨 · 待办：不定日、不定时，进手札烟水的「待定」。
+            entry = {**entry, "deadline_at": None, "earliest_start_at": None, "estimate_minutes": None}
 
         if bucket == "event":
             start_at = _parse_local_iso(entry.get("start_at"), zone)

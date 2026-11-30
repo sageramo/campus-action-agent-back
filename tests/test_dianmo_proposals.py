@@ -29,3 +29,16 @@ class DianmoProposalTests(TestCase):
         self.assertIsNone(todo["estimate_minutes"])
         self.assertIn("个人任务", todo["notes"])
         self.assertFalse(any(t["title"] == "过六级" for t in proposal["preview_snapshot"]["tasks"]), "goals never enter the snapshot")
+
+    def test_unsaid_duration_is_dropped_said_duration_kept(self):
+        snap = json.loads((ROOT / "examples/roadshow-capacity-shortage.snapshot.json").read_text(encoding="utf-8"))
+        zone = get_zone()
+        now = datetime(2026, 11, 30, 9, 0, tzinfo=zone)
+        items = {"items": [
+            {"kind": "personal", "title": "复习高数", "deadline_at": "2026-12-05T18:00:00+08:00", "earliest_start_at": "2026-12-05T13:30:00+08:00", "estimate_minutes": 240},
+            {"kind": "deadline", "title": "交大创PPT", "deadline_at": "2026-12-09T23:59:00+08:00", "estimate_minutes": 180},
+        ]}
+        unsaid, _ = _build_add_items_proposal(snap, items, "周六下午复习高数，下周三交大创PPT", now, zone)
+        self.assertEqual([i["estimate_minutes"] for i in unsaid["items"]], [None, None])
+        said, _ = _build_add_items_proposal(snap, items, "周六下午复习高数，下周三交大创PPT大概三小时", now, zone)
+        self.assertEqual([i["estimate_minutes"] for i in said["items"]], [240, 180], "a duration anywhere in the message keeps the model's numbers")

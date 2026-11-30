@@ -68,6 +68,8 @@ TOOL_SYSTEM = """你是司序，在研磨里帮大学生用最省事的自然语
 - todo（待办）：想做但没说哪天、几点的小事（如“记一下买牙膏”“要找导师聊聊”），时间字段全部填 null；
 - goal（目标）：一周、一个月或一学期的志向，不是某天要做的具体事（如“这学期过六级”“本月读完三篇论文”“这周把实验报告写完”），填 horizon=week/month/term，其余时间字段 null。
 所有相对日期严格以输入里的 now 和 now_weekday 为基准换算。
+estimate_minutes 只在用户亲口说了时长（如“大概三小时”“半小时”）时才填，用户没说就必须是 null，绝不替用户估时长。
+用户说了“周六下午”“明早”这类时段时，personal 必须填 earliest_start_at 与 deadline_at 为该时段的起止（上午 06:00–12:00、中午 12:00–13:30、下午 13:30–18:00、晚上 18:00–23:59），不要留空。
 
 工具 4：propose_update
 用途：当用户要修改、改期、延后、估时、标记完成或取消清单里已有的事项时（如“把最急的那个往后挪一天”“刚才那场讲座改到下周六晚上七点”“实验报告我写完了”“摄影社说明会取消了”）。
@@ -92,7 +94,7 @@ ANSWER_SYSTEM = """你是司序，在研磨里用后端工具返回的真实校�
 1. 严格依据 tool_result 里的数字、时段和校验状态作答，绝对不编造任何未出现的时间、课程或任务。
 2. 若为 plan_activities：先明确说“排得开”或“排不开”，给出具体建议时段（或放不下的项及缺口）、排完后剩余留白与最长连续空档；排不开时简明列出 2–3 个 tool_result.tradeoffs 里的取舍方案及后果。
 3. 若为 check_capacity：给出该范围的剩余留白、最长连续空档和 1–2 个示例空档；如果用户原本想安排某项活动但没说时长（或 missing_duration_note 非空），在末尾只追问一句。
-4. 若为 propose_items / propose_update / propose_state：若 proposal_error 非空，礼貌指出缺了什么或没匹配到哪项并只追问一句；若校验通过，简明复述草案核心内容（标题、时间、地点或冲突/留白变化），提示用户点下方卡片按钮确认即可落进日程（强调尚未擅自改动）。
+4. 若为 propose_items / propose_update / propose_state：若 proposal_error 非空，礼貌指出缺了什么或没匹配到哪项并只追问一句；若校验通过，简明复述草案核心内容（标题、时间、地点或冲突/留白变化），提示用户点下方卡片按钮确认（强调尚未擅自改动）：突发、约定、截止、个人任务确认后排进时序山水；待办确认后记进手札烟水；目标确认后立在青云之志，二者都不占日程时段，不要说它们“落进日程”。
 5. 语气自然、简洁、有同理心，控制在 2–5 句，不用 Markdown 列表堆砌。
 只输出 JSON 对象 {"reply":"回复内容"}。"""
 
@@ -338,6 +340,9 @@ def _calendar_impact(snapshot: dict, preview: dict, anchor_day: date) -> dict[st
     }
 
 
+_DURATION_SAID = re.compile(r"\d+(?:\.\d+)?\s*(?:个)?\s*(?:分钟|分|小时|钟头|h|H|min)|[半一两二三四五六七八九十]+\s*(?:个)?\s*(?:小时|钟头|分钟)|半小时|一刻钟")
+
+
 def _build_add_items_proposal(
     snapshot: dict, raw_args: dict[str, Any], user_text: str, now_local: datetime, zone
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -429,6 +434,8 @@ def _build_add_items_proposal(
             est = _coerce_int(entry.get("estimate_minutes"))
             if est is not None and not (1 <= est <= 1440):
                 est = None
+            if est is not None and not _DURATION_SAID.search(user_text):
+                est = None  # 用户没说多久，模型估的时长不算数
             if deadline_at:
                 anchor_day = _instant(deadline_at, "deadline_at").astimezone(zone).date()
                 evidence.append({"field": "deadline_at", "origin": "source_text", "source_id": source["id"], "quote": user_text[:200]})

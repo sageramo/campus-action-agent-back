@@ -19,6 +19,21 @@ import xml.etree.ElementTree as ET
 from .agent_core import generate_weekly_report, normalize_profile, recompute_feedback_metrics
 from .auth import get_workspace, load_user_profile_bundle
 from .extractor import parse_notice_text
+from .governance import (
+    compute_interruption_cost,
+    detect_dropped_threads,
+    evaluate_interruption_gate,
+    explain_entry_score,
+    mute_keyword,
+    normalize_governance,
+    pop_audit_item,
+    record_filtered_audit,
+    record_gate_decision,
+    record_trust_outcome,
+    set_trust_level,
+    trust_status,
+    unmute_keyword,
+)
 from .snapshot import _instant
 from .storage import (
     create_subscription_record,
@@ -29,6 +44,7 @@ from .storage import (
     list_subscriptions_records,
     update_inbox_status,
     update_subscription_status,
+    upsert_profile_record,
     utc_now_iso,
 )
 from .time_utils import get_zone
@@ -244,23 +260,8 @@ def delete_subscription(user: dict[str, Any], sub_id: str) -> dict[str, bool]:
 
 
 def _score_entry(entry: dict[str, str], keywords: list[str], profile: dict[str, Any], xieyi_goals: list[str]) -> tuple[int, list[str]]:
-    haystack = f"{entry.get('title', '')} {entry.get('summary', '')}".lower()
-    score = 0
-    matched: list[str] = []
-    for kw in keywords:
-        if kw.lower() in haystack:
-            score += 45
-            matched.append(kw)
-    for term in [*(profile.get("primary_goals") or []), *(profile.get("interests") or []), profile.get("major") or "", *xieyi_goals]:
-        clean = str(term).strip()
-        if len(clean) >= 2 and clean.lower() in haystack:
-            score += 35
-            if clean not in matched:
-                matched.append(clean)
-    for general in ("竞赛", "奖学金", "科研", "实习", "报名", "答辩", "学术", "讲座", "招新"):
-        if general in haystack:
-            score += 12
-    return min(100, score), matched[:4]
+    res = explain_entry_score(entry, keywords, profile, xieyi_goals)
+    return res["score"], res["matched"]
 
 
 def deliver_webhook(url: str, title: str, summary: str) -> bool:
@@ -276,18 +277,35 @@ def deliver_webhook(url: str, title: str, summary: str) -> bool:
         return False
 
 
+def _save_governance(user_id: str, profile: dict[str, Any], feedback: dict[str, Any], gov: dict[str, Any], now_str: str) -> None:
+    profile["governance"] = gov
+    upsert_profile_record(
+        user_id=user_id,
+        profile_json=json.dumps(profile, ensure_ascii=False),
+        feedback_json=json.dumps(feedback, ensure_ascii=False),
+        now=now_str,
+    )
+
+
 def sense_user_subscriptions(user: dict[str, Any], *, fetcher: Callable[[str], str] | None = None, now_iso: str | None = None) -> dict[str, int]:
-    profile, _fb, _ = load_user_profile_bundle(user["id"])
+    profile, fb, _ = load_user_profile_bundle(user["id"])
+    gov = normalize_governance(profile.get("governance"))
+    gov_dirty = False
     ws = get_workspace(user)
+    snap = ws.get("snapshot") if isinstance(ws.get("snapshot"), dict) else None
+    focus = ws.get("focus") if isinstance(ws.get("focus"), dict) else None
     xieyi = ws.get("xieyi") if isinstance(ws.get("xieyi"), dict) else {}
     x_goals = [g.get("title", "") for g in (xieyi.get("goals") or []) if isinstance(g, dict)]
     subs = list_subscriptions(user)
     fetch_fn = fetcher or _default_fetch
     now_str = now_iso or utc_now_iso()
-    today_date = _instant(now_str, "now").astimezone(get_zone()).date().isoformat()
+    now_dt = _instant(now_str, "now").astimezone(get_zone())
+    now_ms = int(now_dt.timestamp() * 1000)
+    today_date = now_dt.date().isoformat()
 
     checked = 0
     created = 0
+    recent_pushes = 0
     webhook = profile.get("push_channel", {}).get("webhook_url") or ""
 
     for sub in subs:
@@ -303,24 +321,51 @@ def sense_user_subscriptions(user: dict[str, Any], *, fetcher: Callable[[str], s
             continue
 
         for entry in entries:
-            score, matched = _score_entry(entry, sub["keywords"], profile, x_goals)
-            if score < 25:
+            scored = explain_entry_score(
+                entry,
+                sub["keywords"],
+                profile,
+                x_goals,
+                muted_keywords=gov["muted_keywords"],
+            )
+            score = scored["score"]
+            matched = scored["matched"]
+            if not scored["passed"]:
+                gov = record_filtered_audit(
+                    gov,
+                    entry,
+                    sub_name=sub["name"],
+                    score=score,
+                    reason=scored["filter_reason"],
+                    checked_at=now_str,
+                )
+                gov_dirty = True
                 continue
             digest = hashlib.sha256(f"{entry['url']}|{entry['title']}".encode("utf-8")).hexdigest()[:16]
             source_key = f"sub:{sub['id']}:{digest}"
             parsed_notice = parse_notice_text(f"{entry['title']} {entry['summary']}", reference_date=today_date).to_dict()
             time_pts = parsed_notice.get("time_points") or []
             deadline_iso = None
+            minutes_left = None
             if time_pts:
                 end_v = time_pts[0].get("end_value") or time_pts[0].get("value") or time_pts[0].get("start_value")
                 if isinstance(end_v, str) and len(end_v) >= 10:
                     deadline_iso = f"{end_v[:10]}T{end_v[11:16] if len(end_v) >= 16 else '18:00'}:00+08:00"
+                    try:
+                        dl_ms = int(_instant(deadline_iso, "deadline").timestamp() * 1000)
+                        minutes_left = max(0, round((dl_ms - now_ms) / 60000))
+                    except ValueError:
+                        minutes_left = None
             why = f"命中关键词：{'、'.join(matched)}" if matched else f"来自订阅「{sub['name']}」的校园机会"
             summary = f"{why}。{entry.get('summary') or entry.get('url')}"[:240]
+            trust_l2 = gov["trust"]["categories"]["opportunity_capture"]["level"] == 2 and score >= 70
             payload = {
                 "url": entry["url"],
                 "source_name": sub["name"],
                 "matched": matched,
+                "score": score,
+                "reasons": scored["reasons"] or [why],
+                "trust_auto": trust_l2,
                 "suggested_task": {
                     "title": entry["title"][:80],
                     "deadline_at": deadline_iso,
@@ -341,8 +386,21 @@ def sense_user_subscriptions(user: dict[str, Any], *, fetcher: Callable[[str], s
             )
             if inserted:
                 created += 1
-                if webhook and not fetcher:
-                    deliver_webhook(webhook, f"司序发现机会：{entry['title']}", summary)
+                gate = evaluate_interruption_gate(
+                    {"kind": "opportunity", "title": entry["title"], "score": score, "minutes_left": minutes_left},
+                    snapshot=snap,
+                    focus=focus,
+                    governance=gov,
+                    now_ms=now_ms,
+                    recent_pushes=recent_pushes,
+                )
+                gov = record_gate_decision(gov, gate, at_iso=now_str)
+                gov_dirty = True
+                if webhook and not fetcher and gate["decision"] == "interrupt":
+                    if deliver_webhook(webhook, f"司序发现机会：{entry['title']}", summary):
+                        recent_pushes += 1
+    if gov_dirty:
+        _save_governance(user["id"], profile, fb, gov, now_str)
     return {"checked": checked, "created": created}
 
 
@@ -395,18 +453,23 @@ _PUSH_SENDER: Callable[[str, bytes], None] | None = None
 
 
 def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str, int]:
-    """每小时一轮：北京时间 7 点那轮推今日安排；任何一轮推 3 小时内要截止或开始的事。只对设了推送地址的人做。"""
-    settings = reach.push_settings(load_user_profile_bundle(user["id"])[0])
+    """每小时一轮：北京时间 7 点那轮推今日安排；任何一轮推 3 小时内要截止或开始的事。经由打断代价门控决定即时推送或静默缓推。"""
+    profile, fb, _ = load_user_profile_bundle(user["id"])
+    settings = reach.push_settings(profile)
     url = settings["webhook_url"]
     if not url:
-        return {"pushed": 0}
+        return {"pushed": 0, "quiet_deferred": 0}
+    gov = normalize_governance(profile.get("governance"))
+    gov_dirty = False
     ws = get_workspace(user)
     snap = ws.get("snapshot") if isinstance(ws.get("snapshot"), dict) else None
+    focus = ws.get("focus") if isinstance(ws.get("focus"), dict) else None
     zone = get_zone()
     now_dt = _instant(now_iso, "now").astimezone(zone) if now_iso else datetime.now(zone)
     now_ms = int(now_dt.timestamp() * 1000)
     now_str = now_dt.replace(microsecond=0).isoformat()
     pushed = 0
+    quiet_deferred = 0
     if settings["digest"] and now_dt.hour == reach.DIGEST_HOUR:
         digest = reach.daily_digest(snap, now_ms)
         if digest:
@@ -415,8 +478,21 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
                 item_id=f"inb-{secrets.token_hex(6)}", user_id=user["id"], item_kind="daily_digest", title=title[:100], summary=text[:240],
                 payload_json=json.dumps({"text": text}, ensure_ascii=False), source_key=f"digest:{now_dt.date().isoformat()}", relevance_score=70, now=now_str,
             ):
-                ok, _ = reach.deliver(url, title, text, sender=_PUSH_SENDER)
-                pushed += int(ok)
+                gate = evaluate_interruption_gate(
+                    {"kind": "daily_digest", "title": title},
+                    snapshot=snap,
+                    focus=focus,
+                    governance=gov,
+                    now_ms=now_ms,
+                    recent_pushes=pushed,
+                )
+                gov = record_gate_decision(gov, gate, at_iso=now_str)
+                gov_dirty = True
+                if gate["decision"] == "interrupt":
+                    ok, _ = reach.deliver(url, title, text, sender=_PUSH_SENDER)
+                    pushed += int(ok)
+                else:
+                    quiet_deferred += 1
     if settings["soon"]:
         for t in reach.soon_items(snap, now_ms):
             title, text = reach.soon_text(t, now_ms)
@@ -425,9 +501,25 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
                 payload_json=json.dumps({"target_id": t["id"], "at": t["at"], "kind": t["kind"]}, ensure_ascii=False),
                 source_key=f"soon:{t['id']}:{t['at']}", relevance_score=90, now=now_str,
             ):
-                ok, _ = reach.deliver(url, title, text, sender=_PUSH_SENDER)
-                pushed += int(ok)
-    return {"pushed": pushed}
+                mins_left = max(0, round((t["at"] - now_ms) / 60000))
+                gate = evaluate_interruption_gate(
+                    {"kind": "reminder", "title": title, "minutes_left": mins_left},
+                    snapshot=snap,
+                    focus=focus,
+                    governance=gov,
+                    now_ms=now_ms,
+                    recent_pushes=pushed,
+                )
+                gov = record_gate_decision(gov, gate, at_iso=now_str)
+                gov_dirty = True
+                if gate["decision"] == "interrupt":
+                    ok, _ = reach.deliver(url, title, text, sender=_PUSH_SENDER)
+                    pushed += int(ok)
+                else:
+                    quiet_deferred += 1
+    if gov_dirty:
+        _save_governance(user["id"], profile, fb, gov, now_str)
+    return {"pushed": pushed, "quiet_deferred": quiet_deferred}
 
 
 def save_weekly_report_to_inbox(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str, Any]:
@@ -478,18 +570,126 @@ def list_inbox(user: dict[str, Any]) -> list[dict[str, Any]]:
 
 def resolve_inbox_item(user: dict[str, Any], item_id: str, action: object) -> dict[str, Any]:
     act = str(action or "").strip().lower()
-    if act not in {"accept", "dismiss", "read"}:
-        raise ValueError("action 只能是 accept、dismiss 或 read")
-    status = "accepted" if act == "accept" else ("dismissed" if act == "dismiss" else "read")
-    updated = update_inbox_status(user["id"], item_id, status=status, resolved_at=utc_now_iso())
+    if act not in {"accept", "dismiss", "read", "undo"}:
+        raise ValueError("action 只能是 accept、dismiss、read 或 undo")
+    status = "accepted" if act == "accept" else ("dismissed" if act in {"dismiss", "undo"} else "read")
+    now_str = utc_now_iso()
+    updated = update_inbox_status(user["id"], item_id, status=status, resolved_at=now_str)
     if not updated:
         raise ValueError("未找到该条主动消息")
+    if updated.get("kind") == "opportunity" and act in {"accept", "dismiss", "undo"}:
+        profile, fb, _ = load_user_profile_bundle(user["id"])
+        gov = normalize_governance(profile.get("governance"))
+        outcome = "accept" if act == "accept" else ("undo" if act == "undo" else "reject")
+        gov = record_trust_outcome(gov, "opportunity_capture", outcome)
+        _save_governance(user["id"], profile, fb, gov, now_str)
     return {
         "id": updated["id"],
         "status": updated["status"],
         "resolved_at": updated["resolved_at"],
         "payload": json.loads(updated["payload_json"]),
     }
+
+
+def get_governance_overview(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str, Any]:
+    profile, _fb, _ = load_user_profile_bundle(user["id"])
+    gov = normalize_governance(profile.get("governance"))
+    ws = get_workspace(user)
+    snap = ws.get("snapshot") if isinstance(ws.get("snapshot"), dict) else None
+    focus = ws.get("focus") if isinstance(ws.get("focus"), dict) else None
+    xieyi = ws.get("xieyi") if isinstance(ws.get("xieyi"), dict) else None
+    zone = get_zone()
+    now_dt = _instant(now_iso, "now").astimezone(zone) if now_iso else datetime.now(zone)
+    now_ms = int(now_dt.timestamp() * 1000)
+    cost = compute_interruption_cost(snap, focus, now_ms)
+    threads = detect_dropped_threads(snap, xieyi, list_inbox(user), now_ms)
+    return {
+        "governance": gov,
+        "gate": cost,
+        "trust": trust_status(gov),
+        "dropped_threads": threads,
+    }
+
+
+def apply_governance_feedback(user: dict[str, Any], payload: object) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    action = str(payload.get("action") or "").strip().lower()
+    profile, fb, _ = load_user_profile_bundle(user["id"])
+    gov = normalize_governance(profile.get("governance"))
+    now_str = utc_now_iso()
+
+    if action == "set_quiet_mode":
+        mode = str(payload.get("mode") or "").strip().lower()
+        if mode not in {"strict", "balanced", "open"}:
+            raise ValueError("静默模式只能是 strict、balanced 或 open")
+        gov["quiet_mode"] = mode
+    elif action == "mute":
+        gov = mute_keyword(gov, payload.get("keyword"))
+    elif action == "unmute":
+        gov = unmute_keyword(gov, payload.get("keyword"))
+    elif action == "rescue":
+        audit_id = str(payload.get("audit_id") or "").strip()
+        gov, rescued = pop_audit_item(gov, audit_id)
+        if rescued:
+            today_date = _instant(now_str, "now").astimezone(get_zone()).date().isoformat()
+            parsed_notice = parse_notice_text(rescued["title"], reference_date=today_date).to_dict()
+            time_pts = parsed_notice.get("time_points") or []
+            deadline_iso = None
+            if time_pts:
+                end_v = time_pts[0].get("end_value") or time_pts[0].get("value") or time_pts[0].get("start_value")
+                if isinstance(end_v, str) and len(end_v) >= 10:
+                    deadline_iso = f"{end_v[:10]}T{end_v[11:16] if len(end_v) >= 16 else '18:00'}:00+08:00"
+            item_payload = {
+                "url": rescued.get("url") or "",
+                "source_name": rescued.get("source_name") or "静默审计放行",
+                "matched": [],
+                "score": max(50, int(rescued.get("score") or 50)),
+                "reasons": ["由你在静默过滤审计中手动放行"],
+                "suggested_task": {
+                    "title": rescued["title"][:80],
+                    "deadline_at": deadline_iso,
+                    "estimate_minutes": 60,
+                    "location": rescued.get("url") or "",
+                },
+            }
+            insert_inbox_item_if_new(
+                item_id=f"inb-{secrets.token_hex(6)}",
+                user_id=user["id"],
+                item_kind="opportunity",
+                title=rescued["title"][:100],
+                summary=f"手动放行 · 来自「{rescued.get('source_name') or '订阅源'}」"[:240],
+                payload_json=json.dumps(item_payload, ensure_ascii=False),
+                source_key=f"rescue:{rescued['id']}",
+                relevance_score=max(50, int(rescued.get("score") or 50)),
+                now=now_str,
+            )
+    else:
+        raise ValueError("action 只能是 set_quiet_mode、mute、unmute 或 rescue")
+
+    _save_governance(user["id"], profile, fb, gov, now_str)
+    return get_governance_overview(user, now_iso=payload.get("now") if isinstance(payload.get("now"), str) else None)
+
+
+def apply_governance_trust(user: dict[str, Any], payload: object) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    action = str(payload.get("action") or "").strip().lower()
+    category = str(payload.get("category") or "").strip()
+    profile, fb, _ = load_user_profile_bundle(user["id"])
+    gov = normalize_governance(profile.get("governance"))
+    if action == "record":
+        gov = record_trust_outcome(gov, category, str(payload.get("outcome") or "").strip().lower())
+    elif action == "set_level":
+        try:
+            lvl = int(payload.get("level"))
+        except (TypeError, ValueError):
+            raise ValueError("level 必须是 1 或 2")
+        gov = set_trust_level(gov, category, lvl)
+    else:
+        raise ValueError("action 只能是 record 或 set_level")
+    _save_governance(user["id"], profile, fb, gov, utc_now_iso())
+    return {"governance": gov, "trust": trust_status(gov)}
 
 
 def run_cron_tick(*, job: str = "all", user: dict[str, Any] | None = None, fetcher: Callable[[str], str] | None = None, now_iso: str | None = None) -> dict[str, Any]:

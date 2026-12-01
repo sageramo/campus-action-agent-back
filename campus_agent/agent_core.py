@@ -14,6 +14,7 @@ from typing import Any
 
 from .capacity_plan import check_scope_capacity, _week_monday
 from .deepseek_client import chat_json, deepseek_status
+from .governance import default_governance, normalize_governance
 from .layers import _minutes, calendar_snapshot, validate_snapshot_v3
 from .snapshot import _instant
 from .time_utils import get_zone
@@ -57,6 +58,7 @@ def default_profile() -> dict[str, Any]:
         "preferred_focus_slots": ["chen", "bu"],
         "memory_facts": [],
         "push_channel": {"webhook_url": "", "email_enabled": False, "digest": True, "soon": True, "feed_version": 0, "lead_minutes": 30},
+        "governance": default_governance(),
     }
 
 
@@ -111,6 +113,8 @@ def normalize_profile(raw: object) -> dict[str, Any]:
             "feed_version": feed_version,
             "lead_minutes": lead if lead in (10, 15, 30, 60, 120) else 30,
         }
+    if "governance" in raw:
+        base["governance"] = normalize_governance(raw.get("governance"))
     return base
 
 

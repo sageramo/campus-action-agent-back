@@ -258,9 +258,12 @@ def update_user_profile(user: dict[str, Any], payload: object) -> dict[str, Any]
     if not isinstance(payload, dict):
         raise ValueError("个人档案必须是 JSON 对象")
     raw_profile = payload.get("profile") if isinstance(payload.get("profile"), dict) else payload
+    existing_prof = load_user_profile_bundle(user["id"])[0]
     profile = normalize_profile(raw_profile)
     # 推送地址与订阅口令版本只由 /api/v3/reach/settings 改；网页保存画像时带来的 push_channel 一律忽略，免得把它清空。
-    profile["push_channel"] = load_user_profile_bundle(user["id"])[0].get("push_channel") or profile["push_channel"]
+    profile["push_channel"] = existing_prof.get("push_channel") or profile["push_channel"]
+    if "governance" not in raw_profile:
+        profile["governance"] = existing_prof.get("governance") or profile["governance"]
     ws = get_workspace(user)
     now = utc_now_iso()
     feedback = recompute_feedback_metrics(ws["snapshot"], ws["xieyi"] or {}, ws["calibration"] or [], now, profile=profile)

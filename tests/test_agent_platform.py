@@ -8,11 +8,15 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from campus_agent.agent_core import decompose_goal, generate_weekly_report, recompute_feedback_metrics, simulate_scenarios
 from campus_agent.proactive import create_subscription, list_inbox, resolve_inbox_item, run_cron_tick, validate_public_url
 from campus_agent.server import CampusAgentHandler
 from campus_agent.storage import reset_db_for_tests
+
+# 七日学休统计按「今天往前 7 天」算，记录日期不能钉死（钉死的日期过一周就出窗口）
+_RECENT = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=1)).date().isoformat()
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -90,8 +94,8 @@ class AgentPlatformTests(unittest.TestCase):
             "goalTab": "week",
             "goals": [{"id": "xg-1", "horizon": "week", "periodKey": "2026-W48", "title": "复杂网络科研论文推导", "done": False}],
             "logs": [
-                {"id": "xl-1", "kind": "study", "title": "复杂网络科研论文阅读", "minutes": 90, "date": "2026-11-24"},
-                {"id": "xl-2", "kind": "leisure", "title": "散步", "minutes": 30, "date": "2026-11-24"},
+                {"id": "xl-1", "kind": "study", "title": "复杂网络科研论文阅读", "minutes": 90, "date": _RECENT},
+                {"id": "xl-2", "kind": "leisure", "title": "散步", "minutes": 30, "date": _RECENT},
             ],
         }
         cal = [{"title": "实验报告", "estimated_minutes": 30, "actual_minutes": 48}]

@@ -364,11 +364,12 @@ def scan_user_deadlines(user: dict[str, Any], *, now_iso: str | None = None) -> 
             dl = _instant(task["deadline_at"], "deadline_at").astimezone(zone)
         except ValueError:
             continue
-        if dl <= horizon:
-            overdue = dl < now_dt
-            tag = "overdue" if overdue else dl.date().isoformat()
+        # 已过截止的不再进消息：过了就过了，提醒它只会让信箱堆满做不了的事（.124）
+        if now_dt <= dl <= horizon:
+            overdue = False
+            tag = dl.date().isoformat()
             source_key = f"dl:{task.get('id')}:{tag}"
-            title = f"{'已过截止' if overdue else '48小时内截止'}：{task.get('title', '待办')}"
+            title = f"48小时内截止：{task.get('title', '待办')}"
             summary = f"截止时间 {dl.strftime('%m月%d日 %H:%M')}；建议在「画卷」或「研墨」中核对当前留白。"
             inserted = insert_inbox_item_if_new(
                 item_id=f"inb-{secrets.token_hex(6)}",

@@ -109,7 +109,7 @@ def _rules(items: list[dict[str, Any]], options: list[dict[str, str]], advice: s
 
 
 def _model(kind: str, items: list[dict[str, Any]], options: list[dict[str, str]], advice: str, context: str) -> dict[str, Any]:
-    layer_name = {"routine": "底色（每周照例，如课程）", "temporary": "点墨（临时、突发，时间由别人定）", "appointment": "约定（自己约的）",
+    layer_name = {"routine": "底色（每周照例，如课程）", "temporary": "突发（临时插进来，时间由别人定）", "appointment": "约定（自己约的）",
                   "work": "落笔（有截止的事）", "deadline": "截止"}
     lines = [f"叠墨类型：{kind}", "相叠的事："]
     lines += [f"- {item['title']}｜{layer_name[item['layer']]}｜{_when(item)}{'｜' + item['location'] if item.get('location') else ''}" for item in items]

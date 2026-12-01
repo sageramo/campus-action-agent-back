@@ -89,7 +89,7 @@ estimate_minutes 只在用户亲口说了时长（如“大概三小时”“半
 4. 纯闲聊、倾诉或信息完全不足无法构成任何操作时，直接输出 {"reply":"回复内容"}（追问只问一句）。
 5. 严格只输出一个 JSON 对象，不要输出额外解释。"""
 
-ANSWER_SYSTEM = """你是司序，在研磨里用后端工具返回的真实校验结果回答大学生。
+ANSWER_SYSTEM = """你是司序，在研墨里用后端工具返回的真实校验结果回答大学生。
 要求：
 1. 严格依据 tool_result 里的数字、时段和校验状态作答，绝对不编造任何未出现的时间、课程或任务。
 2. 若为 plan_activities：先明确说“排得开”或“排不开”，给出具体建议时段（或放不下的项及缺口）、排完后剩余留白与最长连续空档；排不开时简明列出 2–3 个 tool_result.tradeoffs 里的取舍方案及后果。
@@ -361,7 +361,7 @@ def _build_add_items_proposal(
         raw_kind = str(entry.get("kind") or "").strip().lower()
         kind_map = {
             "temporary": ("event", "temporary"),
-            "点墨": ("event", "temporary"),
+            "突发": ("event", "temporary"),
             "appointment": ("event", "appointment"),
             "event": ("event", "appointment"),
             "约定": ("event", "appointment"),
@@ -371,8 +371,8 @@ def _build_add_items_proposal(
             "截止之事": ("task", "deadline"),
             "personal": ("task", "personal"),
             "个人任务": ("task", "personal"),
-            "突发": ("event", "temporary"),
             "todo": ("task", "todo"),
+            "点墨": ("task", "todo"),
             "待办": ("task", "todo"),
             "goal": ("goal", "goal"),
             "目标": ("goal", "goal"),

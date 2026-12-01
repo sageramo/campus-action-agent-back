@@ -915,7 +915,7 @@ def _pareto_plans(
             plan["summary"] = f"叠墨清零，保留全部课表并最大化留白（本周排后可用 {m['net_free_minutes']} 分钟）。"
         elif m["kept_temporary_events"] > 0 and m["remaining_conflicts"] == 0:
             plan["name"] = "保临时活动方案"
-            plan["summary"] = f"叠墨清零，优先参加临时点墨活动（需请假 {m['skipped_routine_occurrences']} 次课，本周排后可用 {m['net_free_minutes']} 分钟）。"
+            plan["summary"] = f"叠墨清零，优先参加临时突发活动（需请假 {m['skipped_routine_occurrences']} 次课，本周排后可用 {m['net_free_minutes']} 分钟）。"
         else:
             plan["name"] = "折中权衡方案"
             plan["summary"] = f"剩余叠墨 {m['remaining_conflicts']} 处，本周排后可用 {m['net_free_minutes']} 分钟。"

@@ -57,6 +57,8 @@ class StrategyTests(TestCase):
         self.assertEqual(sorted(item['params']['event_id'] for item in conflict['strategies']), ['e1', 'e2'])
         for strategy in conflict['strategies']:
             self.assertEqual(week(apply(data, strategy))['conflicts'], [])
+        self.assertNotIn('点墨', conflict['advice'])
+        self.assertIn('突发', conflict['advice'])
 
     def test_routine_overlap_recommends_checking_the_timetable(self):
         data = snapshot(routines=[routine(), routine(id='r2', title='英语', start='09:00', end='10:00')])

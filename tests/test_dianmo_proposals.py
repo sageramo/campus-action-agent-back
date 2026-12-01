@@ -42,3 +42,13 @@ class DianmoProposalTests(TestCase):
         self.assertEqual([i["estimate_minutes"] for i in unsaid["items"]], [None, None])
         said, _ = _build_add_items_proposal(snap, items, "周六下午复习高数，下周三交大创PPT大概三小时", now, zone)
         self.assertEqual([i["estimate_minutes"] for i in said["items"]], [240, 180], "a duration anywhere in the message keeps the model's numbers")
+
+    def test_chinese_dianmo_kind_maps_to_todo_not_temporary(self):
+        snap = json.loads((ROOT / "examples/roadshow-capacity-shortage.snapshot.json").read_text(encoding="utf-8"))
+        zone = get_zone()
+        now = datetime(2026, 11, 30, 9, 0, tzinfo=zone)
+        proposal, err = _build_add_items_proposal(snap, {"items": [
+            {"kind": "点墨", "title": "背五十个单词"},
+        ]}, "记一下背五十个单词", now, zone)
+        self.assertIsNone(err)
+        self.assertEqual([(i["kind"], i["layer"]) for i in proposal["items"]], [("task", "todo")])

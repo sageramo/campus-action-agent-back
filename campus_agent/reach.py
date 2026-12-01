@@ -328,7 +328,7 @@ def _hm(ms: int) -> str:
 
 
 def daily_digest(snapshot: dict[str, Any] | None, now_ms: int) -> tuple[str, str] | None:
-    """今天要做的：今天的点墨/约定、今天与明天截止的事。什么都没有就不发。"""
+    """今天要做的：今天的突发/约定、今天与明天截止的事。什么都没有就不发。"""
     today = _bj(now_ms).date()
     targets = reminder_targets(snapshot, now_ms - 6 * 3600000)
     today_items = [t for t in targets if _bj(t["at"]).date() == today]

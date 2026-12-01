@@ -144,13 +144,13 @@ def attach_strategies(conflicts: list[dict], *, snapshot: dict, reference: datet
         elif kind == "temporary_routine_overlap":
             event, routine = items[0], items[1]
             routine_id, day = routine["id"].rsplit("@", 1)
-            advice = "点墨是临时、突发的事，错过就没有了；底色每周都有，缺一次的代价通常更小。"
+            advice = "突发是临时插进来的事，错过就没有了；底色每周都有，缺一次的代价通常更小。"
             strategies.append(_strategy("skip_routine_date", f"这次不上「{routine['title']}」", f"去参加「{event['title']}」，底色里记下 {day} 这一次不占用，记得事先向老师请假。",
                                         {"routine_id": routine_id, "date": day}, recommended=True))
-            strategies.append(_strategy("cancel_event", f"不去「{event['title']}」", f"照常上「{routine['title']}」，把这处点墨划掉。", {"event_id": event["id"]}))
+            strategies.append(_strategy("cancel_event", f"不去「{event['title']}」", f"照常上「{routine['title']}」，把这处突发划掉。", {"event_id": event["id"]}))
         elif kind == "temporary_overlap":
             first, second = items[0], items[1]
-            advice = "两处点墨都是别人定的时间，只能二选一；重叠不长时也可以先去一处再赶去另一处。"
+            advice = "两处突发都是别人定的时间，只能二选一；重叠不长时也可以先去一处再赶去另一处。"
             for keep, drop in ((first, second), (second, first)):
                 strategies.append(_strategy("cancel_event", f"去「{keep['title']}」", f"划掉「{drop['title']}」。", {"event_id": drop["id"]}))
         elif kind == "routine_overlap":

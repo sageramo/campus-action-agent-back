@@ -234,3 +234,71 @@ class AgentPlatformTests(unittest.TestCase):
         # Delete subscription over HTTP
         st_del, _ = self.req("DELETE", f"/api/v3/agent/subscriptions/{sub['id']}", token=token)
         self.assertEqual(st_del, 200)
+
+    def test_change_password_and_session_revocation(self):
+        st_reg, reg1 = self.req("POST", "/api/v3/auth/register", {
+            "email": "pwuser@example.edu.cn",
+            "password": "oldpassword1",
+            "display_name": "PwUser",
+        })
+        self.assertEqual(st_reg, 200)
+        token1 = reg1["token"]
+
+        st_login2, login2 = self.req("POST", "/api/v3/auth/login", {
+            "email": "pwuser@example.edu.cn",
+            "password": "oldpassword1",
+        })
+        self.assertEqual(st_login2, 200)
+        token2 = login2["token"]
+
+        # Unauthenticated rejected
+        st_unauth, _ = self.req("POST", "/api/v3/auth/change-password", {
+            "current_password": "oldpassword1",
+            "new_password": "newpassword2",
+        })
+        self.assertEqual(st_unauth, 401)
+
+        # Wrong current password rejected
+        st_bad, _ = self.req("POST", "/api/v3/auth/change-password", {
+            "current_password": "wrongpassword",
+            "new_password": "newpassword2",
+        }, token=token1)
+        self.assertEqual(st_bad, 401)
+
+        # Short new password rejected
+        st_short, _ = self.req("POST", "/api/v3/auth/change-password", {
+            "current_password": "oldpassword1",
+            "new_password": "123",
+        }, token=token1)
+        self.assertEqual(st_short, 400)
+
+        # Same password rejected
+        st_same, _ = self.req("POST", "/api/v3/auth/change-password", {
+            "current_password": "oldpassword1",
+            "new_password": "oldpassword1",
+        }, token=token1)
+        self.assertEqual(st_same, 400)
+
+        # Successful change keeps current session and revokes other sessions
+        st_ok, res_ok = self.req("POST", "/api/v3/auth/change-password", {
+            "current_password": "oldpassword1",
+            "new_password": "newpassword2",
+        }, token=token1)
+        self.assertEqual(st_ok, 200)
+        self.assertTrue(res_ok["ok"])
+
+        st_me1, _ = self.req("GET", "/api/v3/auth/me", token=token1)
+        self.assertEqual(st_me1, 200)
+        st_me2, _ = self.req("GET", "/api/v3/auth/me", token=token2)
+        self.assertEqual(st_me2, 401)
+
+        st_old_login, _ = self.req("POST", "/api/v3/auth/login", {
+            "email": "pwuser@example.edu.cn",
+            "password": "oldpassword1",
+        })
+        self.assertEqual(st_old_login, 401)
+        st_new_login, _ = self.req("POST", "/api/v3/auth/login", {
+            "email": "pwuser@example.edu.cn",
+            "password": "newpassword2",
+        })
+        self.assertEqual(st_new_login, 200)

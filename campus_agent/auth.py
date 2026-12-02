@@ -15,11 +15,14 @@ from .storage import (
     count_unread_inbox,
     create_session_record,
     create_user_record,
+    delete_other_sessions,
     delete_session_record,
     get_profile_record,
     get_session_user,
     get_user_by_email,
+    get_user_with_password_by_id,
     get_workspace_record,
+    update_user_password,
     upsert_profile_record,
     upsert_workspace_record,
     utc_now_iso,
@@ -120,6 +123,27 @@ def logout_user(auth_header: str | None) -> dict[str, bool]:
     if token:
         delete_session_record(_hash_token(token))
     return {"ok": True}
+
+
+def change_password(auth_header: str | None, payload: object) -> dict[str, Any]:
+    """Verify current password, store new salted hash, and revoke other active sessions."""
+    user = require_user(auth_header)
+    token = extract_bearer_token(auth_header)
+    if not isinstance(payload, dict):
+        raise ValueError("修改密码参数必须是对象")
+    current_password = str(payload.get("current_password") or "")
+    new_password = str(payload.get("new_password") or "")
+    if len(new_password) < 6 or len(new_password) > 128:
+        raise ValueError("新密码长度需在 6 到 128 个字符之间")
+    row = get_user_with_password_by_id(user["id"])
+    if not row or not _verify_password(current_password, row["password_hash"]):
+        raise AuthError("当前密码不正确。", 401, "invalid_password")
+    if new_password == current_password:
+        raise ValueError("新密码不能与当前密码相同")
+    now = utc_now_iso()
+    update_user_password(user["id"], _hash_password(new_password), now)
+    delete_other_sessions(user["id"], _hash_token(token) if token else None)
+    return {"ok": True, "updated_at": now}
 
 
 def extract_bearer_token(auth_header: str | None) -> str | None:

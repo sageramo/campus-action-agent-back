@@ -25,8 +25,11 @@ class DianmoProposalTests(TestCase):
         self.assertEqual(layers, [("todo", "买牙膏"), ("goal", "过六级"), ("goal", "读完三篇论文")])
         self.assertEqual(proposal["items"][2]["horizon"], "month", "unknown horizon falls back to a month")
         todo = next(t for t in proposal["preview_snapshot"]["tasks"] if t["title"] == "买牙膏")
-        self.assertIsNone(todo["deadline_at"])
+        self.assertEqual(todo["deadline_at"], "2026-12-01T23:59:00+08:00")
+        self.assertEqual(todo["earliest_start_at"], "2026-12-01T18:00:00+08:00")
         self.assertIsNone(todo["estimate_minutes"])
+        self.assertEqual(proposal["items"][0]["date"], "2026-12-01")
+        self.assertEqual(proposal["items"][0]["slot"], "mu")
         self.assertIn("个人任务", todo["notes"])
         self.assertFalse(any(t["title"] == "过六级" for t in proposal["preview_snapshot"]["tasks"]), "goals never enter the snapshot")
 

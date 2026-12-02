@@ -213,6 +213,19 @@ def get_user_by_id(user_id: str) -> dict[str, Any] | None:
         return _fetchone(conn, kind, "SELECT id, email, display_name, created_at, updated_at FROM users WHERE id = ?", (user_id,))
 
 
+def get_user_with_password_by_id(user_id: str) -> dict[str, Any] | None:
+    ensure_db()
+    with _connect() as (kind, conn):
+        return _fetchone(conn, kind, "SELECT * FROM users WHERE id = ?", (user_id,))
+
+
+def update_user_password(user_id: str, password_hash: str, now: str) -> bool:
+    ensure_db()
+    with _connect() as (kind, conn):
+        cur = _execute(conn, kind, "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?", (password_hash, now, user_id))
+        return cur.rowcount > 0
+
+
 def list_all_users() -> list[dict[str, Any]]:
     ensure_db()
     with _connect() as (kind, conn):
@@ -251,6 +264,15 @@ def delete_session_record(token_hash: str) -> None:
     ensure_db()
     with _connect() as (kind, conn):
         _execute(conn, kind, "DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+
+def delete_other_sessions(user_id: str, keep_token_hash: str | None = None) -> None:
+    ensure_db()
+    with _connect() as (kind, conn):
+        if keep_token_hash:
+            _execute(conn, kind, "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user_id, keep_token_hash))
+        else:
+            _execute(conn, kind, "DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
 
 def get_workspace_record(user_id: str) -> dict[str, Any] | None:

@@ -57,19 +57,19 @@ TOOL_SYSTEM = """你是司序，在研磨里帮大学生用最省事的自然语
 {"tool":"plan_activities","arguments":{"scope":"today|tomorrow|weekend|next_weekend|weekday|week|next","weekday_index":null,"weekday_next":false,"from":null,"to":null,"activities":[{"title":"活动名","minutes":240,"category":"study|club|leisure|rest|other","splittable":false,"min_block_minutes":60,"preferred":"weekend|morning|afternoon|evening|daytime|any"}],"reserve_rest_minutes":0}}
 
 工具 3：propose_items
-用途：当用户用自然语言要新增一项或多项日程、约定、突发活动、截止任务、个人任务、不定时的待办或长远目标时（如“下周二下午三点前交大创PPT，大概三小时，顺便周五晚上和室友吃火锅”“帮我记下明天两点半答辩”“提醒我周六复习高数”），翻译成结构化草案供确定性引擎校验并生成一键确认卡。
+用途：当用户用自然语言要新增一项或多项日程、约定、突发活动、截止任务、个人任务、手札待办或长远目标时（如“下周二下午三点前交大创PPT，大概三小时，顺便周五晚上和室友吃火锅”“帮我记下明天两点半答辩”“提醒我周六复习高数”“记一下买牙膏”“这学期过六级”），翻译成结构化草案供确定性引擎校验并生成一键确认卡。
 输出格式：
-{"tool":"propose_items","arguments":{"items":[{"kind":"temporary|appointment|deadline|personal|todo|goal","title":"简明事项名","horizon":"week|month|term 或 null（仅 goal 用）","start_at":"YYYY-MM-DDTHH:MM:SS+08:00 或 null","end_at":"ISO 或 null","deadline_at":"ISO 或 null","earliest_start_at":"ISO 或 null","estimate_minutes":null,"location":null}]}}
-六类严格区分（前四类是「落笔」，定了时间、排进时序山水；后两类是「点墨」，不定时）：
+{"tool":"propose_items","arguments":{"items":[{"kind":"temporary|appointment|deadline|personal|todo|goal","title":"简明事项名","horizon":"week|month|term 或 null（仅 goal 用）","date":"YYYY-MM-DD 或 null（todo / personal 可填）","slot":"chen|wu|bu|mu 或 null（todo / personal 可填：晨06-12/午12-13:30/晡13:30-18/暮18-24）","start_at":"YYYY-MM-DDTHH:MM:SS+08:00 或 null","end_at":"ISO 或 null","deadline_at":"ISO 或 null","earliest_start_at":"ISO 或 null","estimate_minutes":null,"location":null}]}}
+六类严格区分，对应三个目标卷（前四类是「落笔」，排进时序山水；后两类是「点墨」，分别进手札烟水与青云之志；草堂拾遗不通过研墨写入）：
 - temporary（突发）：外部安排、到点必须到场的校园活动/讲座/考试/答辩/面试/路演/集体会议（填 start_at，没说结束就留 null，绝不瞎编结束时间）；
 - appointment（约定）：用户自己跟自己或朋友定下来的固定时段（如吃火锅、看电影、取快递、约自习，填 start_at 与可选 end_at）；
 - deadline（截止之事）：有外部或明确交付节点的任务（如交作业、交大创PPT、填报名表，填 deadline_at）；
-- personal（个人任务）：用户给自己立、并说了哪天或什么时候做的事（如“周六复习高数”“明晚洗衣服”，填 deadline_at，若指定某天做则同时填当天 00:00:00+08:00 到 23:59:00+08:00 或对应上午/下午/晚上时段）；
-- todo（待办）：想做但没说哪天、几点的小事（如“记一下买牙膏”“要找导师聊聊”），时间字段全部填 null；
-- goal（目标）：一周、一个月或一学期的志向，不是某天要做的具体事；考试、答辩、讲座、面试这类到点必须到场的事即使没说具体时间也是 temporary（突发，时间字段留 null 待补），绝不能当成目标（如“这学期过六级”“本月读完三篇论文”“这周把实验报告写完”），填 horizon=week/month/term，其余时间字段 null。
+- personal（个人任务）：用户给自己立、并说了具体日期或估计用时的定时任务（如“周六下午复习高数两小时”，填 earliest_start_at、deadline_at 与 estimate_minutes）；
+- todo（手札待办）：想做但不占精确钟点的轻记小事（如“记一下买牙膏”“明早背单词”），放进「手札烟水」对应日期与 chen/wu/bu/mu 时段（未提日期则填今天 now 日期，estimate_minutes 保持 null）；
+- goal（目标）：一周、一个月或一学期的志向，放进「青云之志」，不是某天要做的具体事；考试、答辩、讲座、面试这类到点必须到场的事即使没说具体时间也是 temporary（突发，时间字段留 null 待补），绝不能当成目标（如“这学期过六级”“本月读完三篇论文”“这周把实验报告写完”），填 horizon=week/month/term，其余时间字段 null。
 所有相对日期严格以输入里的 now 和 now_weekday 为基准换算。
 estimate_minutes 只在用户亲口说了时长（如“大概三小时”“半小时”）时才填，用户没说就必须是 null，绝不替用户估时长。
-用户说了“周六下午”“明早”这类时段时，personal 必须填 earliest_start_at 与 deadline_at 为该时段的起止（上午 06:00–12:00、中午 12:00–13:30、下午 13:30–18:00、晚上 18:00–23:59），不要留空。
+用户说了“周六下午”“明早”这类时段时，personal/todo 必须填对应 date 和 slot（或 earliest_start_at 与 deadline_at 为上午 06:00–12:00、中午 12:00–13:30、下午 13:30–18:00、晚上 18:00–23:59），不要留空。
 
 工具 4：propose_update
 用途：当用户要修改、改期、延后、估时、标记完成或取消清单里已有的事项时（如“把最急的那个往后挪一天”“刚才那场讲座改到下周六晚上七点”“实验报告我写完了”“摄影社说明会取消了”）。
@@ -87,7 +87,8 @@ estimate_minutes 只在用户亲口说了时长（如“大概三小时”“半
 2. 只要用户明确想记一件事、改一件事、标完成、取消、设常用专注时段、报精力低或突发打断，优先调用对应的 propose_items / propose_update / propose_state，由后端校验生成确认卡；不要把「设置常用专注时段」错调成 plan_activities。
 3. 口语时长换算：“半天/一上午/一下午”按 240 分钟，“一晚上/半晚”按 180 分钟。weekday_index 用 0=周一 到 6=周日。
 4. 纯闲聊、倾诉或信息完全不足无法构成任何操作时，直接输出 {"reply":"回复内容"}（追问只问一句）。
-5. 严格只输出一个 JSON 对象，不要输出额外解释。"""
+5. 只要 profile 里带了 constraints 或 rhythm_summary，安排或建议时段时应避开其睡眠/易倦时段、优先贴合常用专注时段。
+6. 严格只输出一个 JSON 对象，不要输出额外解释。"""
 
 ANSWER_SYSTEM = """你是司序，在研墨里用后端工具返回的真实校验结果回答大学生。
 要求：
@@ -105,8 +106,8 @@ def _compact_profile(raw: object) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     out: dict[str, Any] = {}
-    for key in ("major", "grade", "stage", "constraints"):
-        val = str(raw.get(key) or "").strip()[:120]
+    for key in ("major", "grade", "stage", "constraints", "rhythm_summary"):
+        val = str(raw.get(key) or "").strip()[:160]
         if val:
             out[key] = val
     for key in ("primary_goals", "interests", "preferred_focus_slots"):
@@ -343,6 +344,44 @@ def _calendar_impact(snapshot: dict, preview: dict, anchor_day: date) -> dict[st
 _DURATION_SAID = re.compile(r"\d+(?:\.\d+)?\s*(?:个)?\s*(?:分钟|分|小时|钟头|h|H|min)|[半一两二三四五六七八九十]+\s*(?:个)?\s*(?:小时|钟头|分钟)|半小时|一刻钟")
 
 
+_SLOT_WINDOWS = {
+    "chen": ("06:00:00", "12:00:00"),
+    "wu": ("12:00:00", "13:30:00"),
+    "bu": ("13:30:00", "18:00:00"),
+    "mu": ("18:00:00", "23:59:00"),
+}
+
+
+def _infer_slot(raw_slot: object, title: str, now_local: datetime, parsed_ref: str | None) -> str:
+    slot = str(raw_slot or "").strip().lower()
+    if slot in _SLOT_WINDOWS:
+        return slot
+    if parsed_ref:
+        hm = parsed_ref[11:16]
+        if "06:00" <= hm < "12:00":
+            return "chen"
+        if "12:00" <= hm < "13:30":
+            return "wu"
+        if "13:30" <= hm < "18:00":
+            return "bu"
+        if hm >= "18:00":
+            return "mu"
+    if re.search(r"早|晨|上午", title):
+        return "chen"
+    if re.search(r"中午|午间", title):
+        return "wu"
+    if re.search(r"晚|夜|睡前", title):
+        return "mu"
+    mins = now_local.hour * 60 + now_local.minute
+    if mins < 12 * 60:
+        return "chen"
+    if mins < 13 * 60 + 30:
+        return "wu"
+    if mins < 18 * 60:
+        return "bu"
+    return "mu"
+
+
 def _build_add_items_proposal(
     snapshot: dict, raw_args: dict[str, Any], user_text: str, now_local: datetime, zone
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -372,8 +411,10 @@ def _build_add_items_proposal(
             "personal": ("task", "personal"),
             "个人任务": ("task", "personal"),
             "todo": ("task", "todo"),
+            "xieyi": ("task", "todo"),
             "点墨": ("task", "todo"),
             "待办": ("task", "todo"),
+            "手札": ("task", "todo"),
             "goal": ("goal", "goal"),
             "目标": ("goal", "goal"),
         }
@@ -391,9 +432,29 @@ def _build_add_items_proposal(
             horizon = str(entry.get("horizon") or "").strip().lower()
             summary_items.append({"kind": "goal", "layer": "goal", "title": title, "horizon": horizon if horizon in {"week", "month", "term"} else "month"})
             continue
+        item_date: str | None = None
+        item_slot: str | None = None
         if bucket == "task" and layer_kind == "todo":
-            # 点墨 · 待办：不定日、不定时，进手札烟水的「待定」。
-            entry = {**entry, "deadline_at": None, "earliest_start_at": None, "estimate_minutes": None}
+            # 点墨 · 手札待办：落进手札烟水（指定或当天对应时段），绝不留无日期掉进草堂拾遗。
+            raw_date = str(entry.get("date") or "").strip()
+            parsed_e = _parse_local_iso(entry.get("earliest_start_at"), zone)
+            parsed_d = _parse_local_iso(entry.get("deadline_at"), zone)
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_date):
+                item_date = raw_date
+            elif parsed_e:
+                item_date = parsed_e[:10]
+            elif parsed_d:
+                item_date = parsed_d[:10]
+            else:
+                item_date = now_local.date().isoformat()
+            item_slot = _infer_slot(entry.get("slot"), f"{title} {user_text}", now_local, parsed_e or parsed_d)
+            s_clock, e_clock = _SLOT_WINDOWS[item_slot]
+            entry = {
+                **entry,
+                "earliest_start_at": f"{item_date}T{s_clock}+08:00",
+                "deadline_at": f"{item_date}T{e_clock}+08:00",
+                "estimate_minutes": None,
+            }
 
         if bucket == "event":
             start_at = _parse_local_iso(entry.get("start_at"), zone)
@@ -431,7 +492,7 @@ def _build_add_items_proposal(
             earliest = _parse_local_iso(entry.get("earliest_start_at"), zone)
             if earliest and deadline_at and _instant(earliest, "earliest_start_at") >= _instant(deadline_at, "deadline_at"):
                 earliest = None
-            est = _coerce_int(entry.get("estimate_minutes"))
+            est = None if layer_kind == "todo" else _coerce_int(entry.get("estimate_minutes"))
             if est is not None and not (1 <= est <= 1440):
                 est = None
             if est is not None and not _DURATION_SAID.search(user_text):
@@ -464,6 +525,7 @@ def _build_add_items_proposal(
                 "earliest_start_at": earliest,
                 "estimate_minutes": est,
                 "location": location,
+                **({"date": item_date, "slot": item_slot} if item_date and item_slot else {}),
             })
 
     if not summary_items:

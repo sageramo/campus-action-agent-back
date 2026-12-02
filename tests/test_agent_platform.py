@@ -88,6 +88,16 @@ class AgentPlatformTests(unittest.TestCase):
         self.assertEqual(st_prof, 200)
         self.assertEqual(prof_res["profile"]["major"], "智能科学与技术")
 
+        # Clearing rhythm slots & flag persists as empty (never reverts to chen/bu)
+        st_clear, clear_res = self.req("POST", "/api/v3/agent/profile", {
+            "preferred_focus_slots": [],
+            "rhythm_customized": False,
+            "constraints": "",
+        }, token=token)
+        self.assertEqual(st_clear, 200)
+        self.assertEqual(clear_res["profile"]["preferred_focus_slots"], [])
+        self.assertEqual(clear_res["profile"]["rhythm_customized"], False)
+
         # Sync workspace with 28d focus logs + optimism calibration -> computes alignment & recommendations
         xieyi = {
             "mode": "gongbi",

@@ -55,7 +55,8 @@ def default_profile() -> dict[str, Any]:
         "primary_goals": [],
         "interests": [],
         "constraints": "",
-        "preferred_focus_slots": ["chen", "bu"],
+        "preferred_focus_slots": [],
+        "rhythm_customized": False,
         "memory_facts": [],
         "push_channel": {"webhook_url": "", "email_enabled": False, "digest": True, "soon": True, "feed_version": 0, "lead_minutes": 30},
         "governance": default_governance(),
@@ -72,10 +73,11 @@ def normalize_profile(raw: object) -> dict[str, Any]:
     base["primary_goals"] = _clean_str_list(raw.get("primary_goals"), 8, 80)
     base["interests"] = _clean_str_list(raw.get("interests"), 12, 40)
     base["constraints"] = _clean_str(raw.get("constraints"), 240)
+    base["rhythm_customized"] = bool(raw.get("rhythm_customized", False))
     slots = raw.get("preferred_focus_slots")
     if isinstance(slots, list):
         valid = [str(s) for s in slots if str(s) in VALID_SLOTS]
-        base["preferred_focus_slots"] = list(dict.fromkeys(valid)) or ["chen", "bu"]
+        base["preferred_focus_slots"] = list(dict.fromkeys(valid))
     facts_raw = raw.get("memory_facts")
     if isinstance(facts_raw, list):
         facts = []

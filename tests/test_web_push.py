@@ -107,6 +107,13 @@ class WebPushTests(unittest.TestCase):
         claims = json.loads(web_push.b64url_decode(c_b64))
         self.assertEqual(claims["aud"], "https://web.push.apple.com")
         self.assertEqual(claims["exp"], 1_700_043_200)
+        self.assertEqual(claims["sub"], "https://sageramo.github.io/zhinengtijie/")
+        self.assertNotIn(".local", claims["sub"])
+
+        norm_header = web_push.vapid_auth_header("https://Web.Push.Apple.Com:443/QAbc", now=1_700_000_000)
+        norm_jwt = norm_header[len("vapid t=") :].split(", k=", 1)[0]
+        norm_claims = json.loads(web_push.b64url_decode(norm_jwt.split(".")[1]))
+        self.assertEqual(norm_claims["aud"], "https://web.push.apple.com")
 
         raw_sig = web_push.b64url_decode(s_b64)
         self.assertEqual(len(raw_sig), 64)

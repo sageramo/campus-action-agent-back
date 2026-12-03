@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from .storage import get_app_meta, set_app_meta, utc_now_iso
 
 VAPID_META_KEY = "vapid_keys_v1"
+DEFAULT_VAPID_SUBJECT = "https://sageramo.github.io/zhinengtijie/"
 RECORD_SIZE = 4096
 _VAPID_LOCK = threading.Lock()
 
@@ -70,7 +71,10 @@ def _serialize_keypair(priv: ec.EllipticCurvePrivateKey) -> dict[str, str]:
 
 def _subject() -> str:
     subj = os.environ.get("SIXU_VAPID_SUBJECT", "").strip()
-    return subj or "mailto:sixu@marshal.local"
+    lower = subj.lower()
+    if not subj or lower.endswith(".local") or lower.endswith("@localhost"):
+        return DEFAULT_VAPID_SUBJECT
+    return subj
 
 
 def get_vapid_keys() -> tuple[ec.EllipticCurvePrivateKey, str, str]:
@@ -157,9 +161,11 @@ def encrypt_web_push(payload: bytes, p256dh_b64: str, auth_b64: str) -> bytes:
 def vapid_auth_header(endpoint: str, *, now: int | None = None) -> str:
     """Build RFC 8292 `vapid t=<jwt>, k=<pub>` Authorization header for an endpoint."""
     parsed = urlparse(endpoint)
-    if parsed.scheme != "https" or not parsed.netloc:
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not host:
         raise ValueError("推送 endpoint 必须是完整的 https:// 地址")
-    aud = f"{parsed.scheme}://{parsed.netloc}"
+    port = parsed.port
+    aud = f"https://{host}" if port in (None, 443) else f"https://{host}:{port}"
     priv, pub_b64, subj = get_vapid_keys()
     issued_at = int(time.time()) if now is None else int(now)
 

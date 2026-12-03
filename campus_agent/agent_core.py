@@ -58,7 +58,7 @@ def default_profile() -> dict[str, Any]:
         "preferred_focus_slots": [],
         "rhythm_customized": False,
         "memory_facts": [],
-        "push_channel": {"webhook_url": "", "email_enabled": False, "digest": True, "soon": True, "feed_version": 0, "lead_minutes": 30},
+        "push_channel": {"webhook_url": "", "email_enabled": False, "digest": True, "soon": True, "feed_version": 0, "lead_minutes": 30, "web_push_subscriptions": []},
         "governance": default_governance(),
     }
 
@@ -107,6 +107,23 @@ def normalize_profile(raw: object) -> dict[str, Any]:
             lead = int(push.get("lead_minutes") or 30)
         except (TypeError, ValueError):
             lead = 30
+        web_subs_raw = push.get("web_push_subscriptions")
+        web_subs: list[dict[str, Any]] = []
+        if isinstance(web_subs_raw, list):
+            for entry in web_subs_raw[-5:]:
+                if not isinstance(entry, dict):
+                    continue
+                ep = _clean_str(entry.get("endpoint"), 1000)
+                keys = entry.get("keys") if isinstance(entry.get("keys"), dict) else {}
+                p256dh = _clean_str(keys.get("p256dh"), 200)
+                auth = _clean_str(keys.get("auth"), 100)
+                if ep and p256dh and auth:
+                    web_subs.append({
+                        "endpoint": ep,
+                        "keys": {"p256dh": p256dh, "auth": auth},
+                        "label": _clean_str(entry.get("label") or "本机设备", 60),
+                        "updated_at": _clean_str(entry.get("updated_at"), 40),
+                    })
         base["push_channel"] = {
             "webhook_url": _clean_str(push.get("webhook_url"), 300),
             "email_enabled": bool(push.get("email_enabled", False)),
@@ -114,6 +131,7 @@ def normalize_profile(raw: object) -> dict[str, Any]:
             "soon": push.get("soon", True) is not False,
             "feed_version": feed_version,
             "lead_minutes": lead if lead in (10, 15, 30, 60, 120) else 30,
+            "web_push_subscriptions": web_subs,
         }
     if "governance" in raw:
         base["governance"] = normalize_governance(raw.get("governance"))

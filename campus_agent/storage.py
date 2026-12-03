@@ -130,6 +130,11 @@ _SCHEMA_STATEMENTS = [
         feedback_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS app_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
     """CREATE TABLE IF NOT EXISTS subscriptions (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -400,3 +405,20 @@ def update_inbox_status(user_id: str, item_id: str, *, status: str, resolved_at:
         if cur.rowcount == 0:
             return None
         return _fetchone(conn, kind, "SELECT * FROM inbox_items WHERE id = ?", (item_id,))
+
+
+def get_app_meta(key: str) -> str | None:
+    ensure_db()
+    with _connect() as (kind, conn):
+        row = _fetchone(conn, kind, "SELECT value FROM app_meta WHERE key = ?", (key,))
+        return str(row["value"]) if row else None
+
+
+def set_app_meta(key: str, value: str, now: str) -> None:
+    ensure_db()
+    with _connect() as (kind, conn):
+        existing = _fetchone(conn, kind, "SELECT key FROM app_meta WHERE key = ?", (key,))
+        if existing:
+            _execute(conn, kind, "UPDATE app_meta SET value = ?, updated_at = ? WHERE key = ?", (value, now, key))
+        else:
+            _execute(conn, kind, "INSERT INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)", (key, value, now))

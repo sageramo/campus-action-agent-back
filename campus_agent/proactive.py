@@ -450,6 +450,7 @@ def scan_user_deadlines(user: dict[str, Any], *, now_iso: str | None = None) -> 
 
 # 测试里换成假的发送器；线上为 None，走 reach 的默认发送。
 _PUSH_SENDER: Callable[[str, bytes], None] | None = None
+_WEB_PUSH_SENDER: Callable[[str, bytes, dict[str, str]], tuple[int, str]] | None = None
 
 
 def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str, int]:
@@ -457,10 +458,13 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
     profile, fb, _ = load_user_profile_bundle(user["id"])
     settings = reach.push_settings(profile)
     url = settings["webhook_url"]
-    if not url:
+    web_subs = list(settings["web_push_subscriptions"])
+    if not url and not web_subs:
         return {"pushed": 0, "quiet_deferred": 0}
     gov = normalize_governance(profile.get("governance"))
     gov_dirty = False
+    subs_dirty = False
+    gone_endpoints: set[str] = set()
     ws = get_workspace(user)
     snap = ws.get("snapshot") if isinstance(ws.get("snapshot"), dict) else None
     focus = ws.get("focus") if isinstance(ws.get("focus"), dict) else None
@@ -470,6 +474,23 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
     now_str = now_dt.replace(microsecond=0).isoformat()
     pushed = 0
     quiet_deferred = 0
+
+    def _deliver_all(title: str, text: str, *, route: str, tag: str) -> bool:
+        nonlocal subs_dirty
+        did = False
+        if url:
+            ok, _ = reach.deliver(url, title, text, sender=_PUSH_SENDER)
+            did = did or ok
+        active_subs = [s for s in web_subs if s.get("endpoint") not in gone_endpoints]
+        if active_subs:
+            res = reach.deliver_web_push_all(active_subs, title, text, url=route, tag=tag, sender=_WEB_PUSH_SENDER)
+            if res["sent"] > 0:
+                did = True
+            if res["gone_endpoints"]:
+                gone_endpoints.update(res["gone_endpoints"])
+                subs_dirty = True
+        return did
+
     if settings["digest"] and now_dt.hour == reach.DIGEST_HOUR:
         digest = reach.daily_digest(snap, now_ms)
         if digest:
@@ -489,8 +510,8 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
                 gov = record_gate_decision(gov, gate, at_iso=now_str)
                 gov_dirty = True
                 if gate["decision"] == "interrupt":
-                    ok, _ = reach.deliver(url, title, text, sender=_PUSH_SENDER)
-                    pushed += int(ok)
+                    if _deliver_all(title, text, route="./#/calendar", tag=f"digest-{now_dt.date().isoformat()}"):
+                        pushed += 1
                 else:
                     quiet_deferred += 1
     if settings["soon"]:
@@ -513,11 +534,15 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
                 gov = record_gate_decision(gov, gate, at_iso=now_str)
                 gov_dirty = True
                 if gate["decision"] == "interrupt":
-                    ok, _ = reach.deliver(url, title, text, sender=_PUSH_SENDER)
-                    pushed += int(ok)
+                    if _deliver_all(title, text, route="./#/calendar", tag=f"soon-{t['id']}"):
+                        pushed += 1
                 else:
                     quiet_deferred += 1
-    if gov_dirty:
+    if subs_dirty:
+        push_cfg = dict(profile.get("push_channel") or {})
+        push_cfg["web_push_subscriptions"] = [s for s in web_subs if s.get("endpoint") not in gone_endpoints]
+        profile["push_channel"] = push_cfg
+    if gov_dirty or subs_dirty:
         _save_governance(user["id"], profile, fb, gov, now_str)
     return {"pushed": pushed, "quiet_deferred": quiet_deferred}
 

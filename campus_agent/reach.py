@@ -314,13 +314,46 @@ def deliver(url: str, title: str, text: str, *, sender: Sender | None = None) ->
 
 def push_settings(profile: dict[str, Any] | None) -> dict[str, Any]:
     push = (profile or {}).get("push_channel") or {}
+    subs = [s for s in (push.get("web_push_subscriptions") or []) if isinstance(s, dict) and s.get("endpoint") and isinstance(s.get("keys"), dict)]
     return {
         "webhook_url": push.get("webhook_url") or "",
         "digest": push.get("digest", True) is not False,
         "soon": push.get("soon", True) is not False,
         "feed_version": int(push.get("feed_version") or 0),
         "lead_minutes": int(push.get("lead_minutes") or DEFAULT_LEAD_MINUTES),
+        "web_push_subscriptions": subs,
     }
+
+
+def deliver_web_push_all(
+    subs: list[dict[str, Any]],
+    title: str,
+    body: str,
+    *,
+    url: str = "./#/calendar",
+    tag: str = "sixu-reach",
+    sender: Any = None,
+) -> dict[str, Any]:
+    """Send encrypted Web Push payload to all subscribed devices for one user."""
+    from .web_push import send_web_push
+
+    sent = 0
+    failed = 0
+    gone_endpoints: list[str] = []
+    errors: list[str] = []
+    payload = {"title": title, "body": body, "url": url, "tag": tag}
+    for sub in subs:
+        ep = str(sub.get("endpoint") or "")
+        ok, status, err = send_web_push(sub, payload, sender=sender)
+        if ok:
+            sent += 1
+        else:
+            failed += 1
+            if status in (404, 410) and ep:
+                gone_endpoints.append(ep)
+            if err:
+                errors.append(err)
+    return {"sent": sent, "failed": failed, "gone_endpoints": gone_endpoints, "errors": errors}
 
 
 def _hm(ms: int) -> str:

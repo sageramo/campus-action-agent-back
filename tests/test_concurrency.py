@@ -147,6 +147,160 @@ class ConcurrencyTests(unittest.TestCase):
         finally:
             proactive.reach_user = prev
 
+    def test_partial_workspace_sync_preserves_existing_focus_calibration_memory(self) -> None:
+        reg = register_user({"email": "partial@cuc.edu.cn", "password": "Password123!"})
+        token = reg["token"]
+        snap = {
+            "schema_version": 3,
+            "revision": 1,
+            "timezone": "Asia/Shanghai",
+            "reference_time": "2026-12-03T10:00:00+08:00",
+            "sources": [],
+            "daily_window": [{"start": "08:00", "end": "23:00"} for _ in range(7)],
+            "routines_confirmed": False,
+            "routines": [],
+            "free_adjustments": [],
+            "events": [],
+            "tasks": [],
+        }
+        st1, res1 = self._call(
+            "POST",
+            "/api/v3/workspace/sync",
+            {
+                "base_revision": 0,
+                "snapshot": snap,
+                "xieyi": {"notes": [{"id": "xn-1", "date": "2026-12-04", "slot": "zhao", "title": "早读", "done": False}]},
+                "focus": {"marks": [{"id": "m1", "label": "高三教学楼静音"}]},
+                "calibration": [{"category": "reading", "actual_minutes": 40}],
+                "memory": {"preferred_study_slot": "night"},
+            },
+            token=token,
+        )
+        self.assertEqual(st1, 200)
+        self.assertEqual(res1["revision"], 1)
+
+        # Partial sync omitting focus/calibration/memory (or sending None) must keep existing fields
+        snap2 = dict(snap)
+        snap2["tasks"] = [
+            {
+                "id": "t-partial-1",
+                "title": "毛概作业",
+                "deadline_at": "2026-12-05T23:59:00+08:00",
+                "estimate_minutes": None,
+                "splittable": True,
+                "min_block_minutes": None,
+                "earliest_start_at": None,
+                "priority": None,
+                "status": "active",
+                "location": None,
+                "materials": [],
+                "source_id": None,
+                "evidence": [],
+                "notes": [],
+            }
+        ]
+        st2, res2 = self._call(
+            "POST",
+            "/api/v3/workspace/sync",
+            {"base_revision": 1, "snapshot": snap2, "xieyi": {"notes": []}},
+            token=token,
+        )
+        self.assertEqual(st2, 200)
+        self.assertEqual(res2["revision"], 2)
+
+        st_get, ws = self._call("GET", "/api/v3/workspace", token=token)
+        self.assertEqual(st_get, 200)
+        self.assertEqual(ws["focus"], {"marks": [{"id": "m1", "label": "高三教学楼静音"}]})
+        self.assertEqual(ws["calibration"], [{"category": "reading", "actual_minutes": 40}])
+        self.assertEqual(ws["memory"], {"preferred_study_slot": "night"})
+
+        # Explicit empty dict/list intentionally clears those sections
+        st3, _ = self._call(
+            "POST",
+            "/api/v3/workspace/sync",
+            {"base_revision": 2, "focus": {}},
+            token=token,
+        )
+        self.assertEqual(st3, 200)
+        _, ws_after = self._call("GET", "/api/v3/workspace", token=token)
+        self.assertEqual(ws_after["focus"], {})
+        self.assertEqual(ws_after["memory"], {"preferred_study_slot": "night"})
+
+    def test_concurrent_workspace_sync_atomic_cas_prevents_silent_overwrite(self) -> None:
+        reg = register_user({"email": "cas@cuc.edu.cn", "password": "Password123!"})
+        token = reg["token"]
+        barrier = threading.Barrier(4)
+
+        def submit_fresh(idx: int) -> tuple[int, dict]:
+            snap = {
+                "schema_version": 3,
+                "revision": 0,
+                "timezone": "Asia/Shanghai",
+                "reference_time": "2026-12-03T10:00:00+08:00",
+                "sources": [],
+                "daily_window": None,
+                "routines_confirmed": False,
+                "routines": [],
+                "free_adjustments": [],
+                "events": [],
+                "tasks": [
+                    {
+                        "id": f"t-cas-{idx}",
+                        "title": f"并发设备-{idx}",
+                        "deadline_at": "2026-12-05T18:00:00+08:00",
+                        "estimate_minutes": None,
+                        "splittable": True,
+                        "min_block_minutes": None,
+                        "earliest_start_at": None,
+                        "priority": None,
+                        "status": "active",
+                        "location": None,
+                        "materials": [],
+                        "source_id": None,
+                        "evidence": [],
+                        "notes": [],
+                    }
+                ],
+            }
+            barrier.wait(timeout=5)
+            return self._call(
+                "POST",
+                "/api/v3/workspace/sync",
+                {"base_revision": 0, "snapshot": snap, "xieyi": {}},
+                token=token,
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            fresh_results = list(pool.map(submit_fresh, range(4)))
+        ok_fresh = [r for r in fresh_results if r[0] == 200]
+        conflict_fresh = [r for r in fresh_results if r[0] == 409]
+        self.assertEqual(len(ok_fresh), 1)
+        self.assertEqual(len(conflict_fresh), 3)
+        self.assertEqual(ok_fresh[0][1]["revision"], 1)
+
+        # Existing revision=1: two concurrent writes from base_revision=1 -> strictly 1 wins, 1 gets 409
+        barrier2 = threading.Barrier(2)
+
+        def submit_rev1(idx: int) -> tuple[int, dict]:
+            barrier2.wait(timeout=5)
+            return self._call(
+                "POST",
+                "/api/v3/workspace/sync",
+                {"base_revision": 1, "memory": {"winner": idx}},
+                token=token,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            rev1_results = list(pool.map(submit_rev1, [10, 20]))
+        ok_r1 = [r for r in rev1_results if r[0] == 200]
+        conflict_r1 = [r for r in rev1_results if r[0] == 409]
+        self.assertEqual(len(ok_r1), 1)
+        self.assertEqual(len(conflict_r1), 1)
+        self.assertEqual(ok_r1[0][1]["revision"], 2)
+        self.assertEqual(conflict_r1[0][1]["code"], "workspace_conflict")
+        _, final_ws = self._call("GET", "/api/v3/workspace", token=token)
+        self.assertEqual(final_ws["revision"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

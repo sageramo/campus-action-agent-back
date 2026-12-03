@@ -291,6 +291,66 @@ class ReachApiTests(unittest.TestCase):
         self.assertIn("SUMMARY:点墨｜健身训练", ics)
         self.assertIn("SUMMARY:点墨｜复盘答辩PPT", ics)
 
+    def test_failed_push_retries_on_next_patrol_then_stops_after_success_or_cap(self):
+        st, reg, _ = self.req("POST", "/api/v3/auth/register", {"email": "retry@example.edu.cn", "password": "password123"})
+        self.assertEqual(st, 200)
+        token = reg["token"]
+        user = reg["user"]
+        snap = json.loads((ROOT / "examples/roadshow-capacity-shortage.snapshot.json").read_text(encoding="utf-8"))
+        snap["tasks"][0]["deadline_at"] = "2026-11-25T16:00:00+08:00"
+        st, _, _ = self.req("POST", "/api/v3/workspace/sync", {"base_revision": 0, "snapshot": snap, "xieyi": {}}, token=token)
+        self.assertEqual(st, 200)
+        st, _, _ = self.req("POST", "/api/v3/reach/settings", {"webhook_url": "https://sctapi.ftqq.com/SCTretry.send"}, token=token)
+        self.assertEqual(st, 200)
+
+        attempts = 0
+        fail_until = 1  # fail first attempt, succeed on second
+        delivered_titles = []
+
+        def flaky_sender(url, body):
+            nonlocal attempts
+            attempts += 1
+            if attempts <= fail_until:
+                raise TimeoutError("simulated APNs/webhook timeout")
+            delivered_titles.append(json.loads(body)["title"])
+
+        prev_sender = proactive._PUSH_SENDER
+        try:
+            proactive._PUSH_SENDER = flaky_sender
+            # Run 1: fails delivery, inbox item saved, pushed == 0
+            r1 = proactive.reach_user(user, now_iso="2026-11-25T14:00:00+08:00")
+            self.assertEqual(r1["pushed"], 0)
+            self.assertEqual(attempts, 1)
+            inbox1 = proactive.list_inbox(user)
+            soon_rows = [row for row in inbox1 if row["kind"] == "reminder"]
+            self.assertEqual(len(soon_rows), 1)
+            self.assertIsNone(soon_rows[0]["payload"]["push_delivered_at"])
+            self.assertEqual(soon_rows[0]["payload"]["push_attempts"], 1)
+
+            # Run 2: retries without duplicating inbox row and succeeds
+            r2 = proactive.reach_user(user, now_iso="2026-11-25T14:30:00+08:00")
+            self.assertEqual(r2["pushed"], 1)
+            self.assertEqual(attempts, 2)
+            self.assertEqual(len(delivered_titles), 1)
+            inbox2 = [row for row in proactive.list_inbox(user) if row["kind"] == "reminder"]
+            self.assertEqual(len(inbox2), 1)
+            self.assertIsNotNone(inbox2[0]["payload"]["push_delivered_at"])
+            self.assertEqual(inbox2[0]["payload"]["push_attempts"], 2)
+
+            # Run 3: already delivered, must not re-send
+            r3 = proactive.reach_user(user, now_iso="2026-11-25T15:00:00+08:00")
+            self.assertEqual(r3["pushed"], 0)
+            self.assertEqual(attempts, 2)
+
+            # Separate digest window: 3 consecutive failures hit MAX_PUSH_ATTEMPTS=3 cap, run 4 skips
+            attempts = 0
+            fail_until = 99
+            for minute in ("07:05", "07:15", "07:25", "07:35"):
+                proactive.reach_user(user, now_iso=f"2026-11-25T{minute}:00+08:00")
+            self.assertEqual(attempts, proactive.MAX_PUSH_ATTEMPTS)
+        finally:
+            proactive._PUSH_SENDER = prev_sender
+
 
 if __name__ == "__main__":
     unittest.main()

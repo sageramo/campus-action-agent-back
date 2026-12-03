@@ -12,6 +12,7 @@ from typing import Any
 from .agent_core import default_profile, normalize_profile, recompute_feedback_metrics
 from .layers import validate_snapshot_v3
 from .storage import (
+    compare_and_swap_workspace_record,
     count_unread_inbox,
     create_session_record,
     create_user_record,
@@ -24,7 +25,6 @@ from .storage import (
     get_workspace_record,
     update_user_password,
     upsert_profile_record,
-    upsert_workspace_record,
     utc_now_iso,
 )
 
@@ -193,8 +193,7 @@ def load_user_profile_bundle(user_id: str) -> tuple[dict[str, Any], dict[str, An
     return prof, fb, rec["updated_at"]
 
 
-def get_workspace(user: dict[str, Any]) -> dict[str, Any]:
-    rec = get_workspace_record(user["id"])
+def _workspace_from_record(rec: dict[str, Any] | None) -> dict[str, Any]:
     if not rec:
         return {
             "revision": 0,
@@ -214,6 +213,17 @@ def get_workspace(user: dict[str, Any]) -> dict[str, Any]:
         "memory": json.loads(rec["memory_json"]),
         "updated_at": rec["updated_at"],
     }
+
+
+def _pick_section(payload: dict[str, Any], key: str, existing_val: Any, expected_type: type, empty_default: Any) -> Any:
+    if key in payload and payload[key] is not None:
+        val = payload[key]
+        return val if isinstance(val, expected_type) else empty_default
+    return existing_val if isinstance(existing_val, expected_type) else empty_default
+
+
+def get_workspace(user: dict[str, Any]) -> dict[str, Any]:
+    return _workspace_from_record(get_workspace_record(user["id"]))
 
 
 def get_me(user: dict[str, Any]) -> dict[str, Any]:
@@ -236,29 +246,20 @@ def sync_workspace(user: dict[str, Any], payload: object) -> dict[str, Any]:
         raise ValueError("base_revision 必须是非负整数")
     merge_strategy = str(payload.get("merge_strategy") or "strict")
 
-    snapshot = payload.get("snapshot")
+    existing_ws = _workspace_from_record(get_workspace_record(user["id"]))
+    snapshot = payload.get("snapshot") if "snapshot" in payload else existing_ws["snapshot"]
     if snapshot is not None:
         validate_snapshot_v3(snapshot)
-    xieyi = payload.get("xieyi") if isinstance(payload.get("xieyi"), dict) else {}
-    focus = payload.get("focus") if isinstance(payload.get("focus"), dict) else {}
-    calibration = payload.get("calibration") if isinstance(payload.get("calibration"), list) else []
-    memory = payload.get("memory") if isinstance(payload.get("memory"), dict) else {}
+    xieyi = _pick_section(payload, "xieyi", existing_ws["xieyi"], dict, {})
+    focus = _pick_section(payload, "focus", existing_ws["focus"], dict, {})
+    calibration = _pick_section(payload, "calibration", existing_ws["calibration"], list, [])
+    memory = _pick_section(payload, "memory", existing_ws["memory"], dict, {})
 
-    existing = get_workspace_record(user["id"])
-    server_rev = int(existing["revision"]) if existing else 0
-    if server_rev > base_rev and merge_strategy != "client_wins":
-        raise AuthError(
-            "云端已有更新版本的工作区数据。",
-            409,
-            "workspace_conflict",
-            {"server_workspace": get_workspace(user)},
-        )
-
-    new_rev = max(server_rev, base_rev) + 1
     now = utc_now_iso()
-    upsert_workspace_record(
+    ok, new_rev, conflict_row = compare_and_swap_workspace_record(
         user_id=user["id"],
-        revision=new_rev,
+        base_revision=base_rev,
+        client_wins=merge_strategy == "client_wins",
         snapshot_json=json.dumps(snapshot, ensure_ascii=False),
         xieyi_json=json.dumps(xieyi, ensure_ascii=False),
         focus_json=json.dumps(focus, ensure_ascii=False),
@@ -266,6 +267,13 @@ def sync_workspace(user: dict[str, Any], payload: object) -> dict[str, Any]:
         memory_json=json.dumps(memory, ensure_ascii=False),
         now=now,
     )
+    if not ok:
+        raise AuthError(
+            "云端已有更新版本的工作区数据。",
+            409,
+            "workspace_conflict",
+            {"server_workspace": _workspace_from_record(conflict_row)},
+        )
 
     profile, _, _ = load_user_profile_bundle(user["id"])
     feedback = recompute_feedback_metrics(snapshot, xieyi, calibration, now, profile=profile)

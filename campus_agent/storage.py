@@ -378,6 +378,80 @@ def upsert_workspace_record(
             )
 
 
+def compare_and_swap_workspace_record(
+    *,
+    user_id: str,
+    base_revision: int,
+    client_wins: bool,
+    snapshot_json: str,
+    xieyi_json: str,
+    focus_json: str,
+    calibration_json: str,
+    memory_json: str,
+    now: str,
+) -> tuple[bool, int, dict[str, Any] | None]:
+    """Atomically check revision and write workspace so concurrent saves never silently overwrite."""
+    ensure_db()
+    with _connect() as (kind, conn):
+        if client_wins:
+            cur = _execute(
+                conn, kind,
+                """UPDATE workspaces
+                   SET revision = CASE WHEN revision > ? THEN revision + 1 ELSE ? + 1 END,
+                       snapshot_json = ?, xieyi_json = ?, focus_json = ?, calibration_json = ?, memory_json = ?, updated_at = ?
+                   WHERE user_id = ?""",
+                (base_revision, base_revision, snapshot_json, xieyi_json, focus_json, calibration_json, memory_json, now, user_id),
+            )
+            if cur.rowcount == 0:
+                ins = _execute(
+                    conn, kind,
+                    """INSERT INTO workspaces (user_id, revision, snapshot_json, xieyi_json, focus_json, calibration_json, memory_json, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(user_id) DO NOTHING""",
+                    (user_id, base_revision + 1, snapshot_json, xieyi_json, focus_json, calibration_json, memory_json, now),
+                )
+                if ins.rowcount == 1:
+                    return True, base_revision + 1, None
+                _execute(
+                    conn, kind,
+                    """UPDATE workspaces
+                       SET revision = CASE WHEN revision > ? THEN revision + 1 ELSE ? + 1 END,
+                           snapshot_json = ?, xieyi_json = ?, focus_json = ?, calibration_json = ?, memory_json = ?, updated_at = ?
+                       WHERE user_id = ?""",
+                    (base_revision, base_revision, snapshot_json, xieyi_json, focus_json, calibration_json, memory_json, now, user_id),
+                )
+            row = _fetchone(conn, kind, "SELECT revision FROM workspaces WHERE user_id = ?", (user_id,))
+            return True, int(row["revision"]) if row else base_revision + 1, None
+
+        cur = _execute(
+            conn, kind,
+            """UPDATE workspaces
+               SET revision = ? + 1,
+                   snapshot_json = ?, xieyi_json = ?, focus_json = ?, calibration_json = ?, memory_json = ?, updated_at = ?
+               WHERE user_id = ? AND revision <= ?""",
+            (base_revision, snapshot_json, xieyi_json, focus_json, calibration_json, memory_json, now, user_id, base_revision),
+        )
+        if cur.rowcount == 1:
+            return True, base_revision + 1, None
+
+        row = _fetchone(conn, kind, "SELECT * FROM workspaces WHERE user_id = ?", (user_id,))
+        if row is not None:
+            return False, int(row["revision"]), row
+
+        ins = _execute(
+            conn, kind,
+            """INSERT INTO workspaces (user_id, revision, snapshot_json, xieyi_json, focus_json, calibration_json, memory_json, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(user_id) DO NOTHING""",
+            (user_id, base_revision + 1, snapshot_json, xieyi_json, focus_json, calibration_json, memory_json, now),
+        )
+        if ins.rowcount == 1:
+            return True, base_revision + 1, None
+
+        row = _fetchone(conn, kind, "SELECT * FROM workspaces WHERE user_id = ?", (user_id,))
+        return False, int(row["revision"]) if row else base_revision + 1, row
+
+
 def get_profile_record(user_id: str) -> dict[str, Any] | None:
     ensure_db()
     with _connect() as (kind, conn):
@@ -448,6 +522,22 @@ def insert_inbox_item_if_new(
             (item_id, user_id, item_kind, title, summary, payload_json, source_key, relevance_score, now),
         )
         return _fetchone(conn, kind, "SELECT * FROM inbox_items WHERE id = ?", (item_id,))
+
+
+def get_inbox_item_by_source_key(user_id: str, source_key: str) -> dict[str, Any] | None:
+    ensure_db()
+    with _connect() as (kind, conn):
+        return _fetchone(conn, kind, "SELECT * FROM inbox_items WHERE user_id = ? AND source_key = ?", (user_id, source_key))
+
+
+def update_inbox_payload(user_id: str, item_id: str, *, payload_json: str) -> None:
+    ensure_db()
+    with _connect() as (kind, conn):
+        _execute(
+            conn, kind,
+            "UPDATE inbox_items SET payload_json = ? WHERE id = ? AND user_id = ?",
+            (payload_json, item_id, user_id),
+        )
 
 
 def list_inbox_records(user_id: str, *, limit: int = 50) -> list[dict[str, Any]]:

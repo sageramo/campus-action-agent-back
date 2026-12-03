@@ -39,10 +39,12 @@ from .snapshot import _instant
 from .storage import (
     create_subscription_record,
     delete_subscription_record,
+    get_inbox_item_by_source_key,
     insert_inbox_item_if_new,
     list_all_users,
     list_inbox_records,
     list_subscriptions_records,
+    update_inbox_payload,
     update_inbox_status,
     update_subscription_status,
     upsert_profile_record,
@@ -52,6 +54,7 @@ from .time_utils import get_zone
 from . import reach
 
 VALID_SUB_KINDS = {"rss", "atom", "html_links", "json_feed"}
+MAX_PUSH_ATTEMPTS = 3
 _SCHEDULER_LOCK = threading.Lock()
 _SCHEDULER_STARTED = False
 
@@ -493,53 +496,101 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
                 subs_dirty = True
         return did
 
+    def _dispatch_reach_item(
+        *,
+        source_key: str,
+        item_kind: str,
+        title: str,
+        text: str,
+        base_payload: dict[str, Any],
+        relevance_score: int,
+        gate_item: dict[str, Any],
+        route: str,
+        tag: str,
+    ) -> None:
+        nonlocal gov, gov_dirty, pushed, quiet_deferred
+        row = get_inbox_item_by_source_key(user["id"], source_key)
+        if row is None:
+            payload: dict[str, Any] = {**base_payload, "push_delivered_at": None, "push_attempts": 0}
+            row = insert_inbox_item_if_new(
+                item_id=f"inb-{secrets.token_hex(6)}",
+                user_id=user["id"],
+                item_kind=item_kind,
+                title=title[:100],
+                summary=text[:240],
+                payload_json=json.dumps(payload, ensure_ascii=False),
+                source_key=source_key,
+                relevance_score=relevance_score,
+                now=now_str,
+            )
+            if row is None:
+                return
+        else:
+            if row.get("status") != "unread":
+                return
+            try:
+                parsed = json.loads(row.get("payload_json") or "{}")
+            except (ValueError, TypeError):
+                parsed = {}
+            if not isinstance(parsed, dict) or "push_attempts" not in parsed:
+                return
+            if parsed.get("push_delivered_at"):
+                return
+            if int(parsed.get("push_attempts") or 0) >= MAX_PUSH_ATTEMPTS:
+                return
+            payload = dict(parsed)
+
+        gate = evaluate_interruption_gate(
+            gate_item,
+            snapshot=snap,
+            focus=focus,
+            governance=gov,
+            now_ms=now_ms,
+            recent_pushes=pushed,
+        )
+        gov = record_gate_decision(gov, gate, at_iso=now_str)
+        gov_dirty = True
+        if gate["decision"] == "interrupt":
+            delivered = _deliver_all(title, text, route=route, tag=tag)
+            payload["push_attempts"] = int(payload.get("push_attempts") or 0) + 1
+            payload["last_push_attempt_at"] = now_str
+            if delivered:
+                payload["push_delivered_at"] = now_str
+                pushed += 1
+            update_inbox_payload(user["id"], row["id"], payload_json=json.dumps(payload, ensure_ascii=False))
+        else:
+            quiet_deferred += 1
+
     if settings["digest"] and now_dt.hour == reach.DIGEST_HOUR:
         digest = reach.daily_digest(snap, now_ms, xieyi=xieyi)
         if digest:
             title, text = digest
-            if insert_inbox_item_if_new(
-                item_id=f"inb-{secrets.token_hex(6)}", user_id=user["id"], item_kind="daily_digest", title=title[:100], summary=text[:240],
-                payload_json=json.dumps({"text": text}, ensure_ascii=False), source_key=f"digest:{now_dt.date().isoformat()}", relevance_score=70, now=now_str,
-            ):
-                gate = evaluate_interruption_gate(
-                    {"kind": "daily_digest", "title": title},
-                    snapshot=snap,
-                    focus=focus,
-                    governance=gov,
-                    now_ms=now_ms,
-                    recent_pushes=pushed,
-                )
-                gov = record_gate_decision(gov, gate, at_iso=now_str)
-                gov_dirty = True
-                if gate["decision"] == "interrupt":
-                    if _deliver_all(title, text, route="./#/calendar", tag=f"digest-{now_dt.date().isoformat()}"):
-                        pushed += 1
-                else:
-                    quiet_deferred += 1
+            _dispatch_reach_item(
+                source_key=f"digest:{now_dt.date().isoformat()}",
+                item_kind="daily_digest",
+                title=title,
+                text=text,
+                base_payload={"text": text},
+                relevance_score=70,
+                gate_item={"kind": "daily_digest", "title": title},
+                route="./#/calendar",
+                tag=f"digest-{now_dt.date().isoformat()}",
+            )
     if settings["soon"]:
         for t in reach.soon_items(snap, now_ms, xieyi=xieyi):
             title, text = reach.soon_text(t, now_ms)
-            if insert_inbox_item_if_new(
-                item_id=f"inb-{secrets.token_hex(6)}", user_id=user["id"], item_kind="reminder", title=title[:100], summary=text[:240],
-                payload_json=json.dumps({"target_id": t["id"], "at": t["at"], "kind": t["kind"]}, ensure_ascii=False),
-                source_key=f"soon:{t['id']}:{t['at']}", relevance_score=90, now=now_str,
-            ):
-                mins_left = max(0, round((t["at"] - now_ms) / 60000))
-                gate = evaluate_interruption_gate(
-                    {"kind": "reminder", "title": title, "minutes_left": mins_left},
-                    snapshot=snap,
-                    focus=focus,
-                    governance=gov,
-                    now_ms=now_ms,
-                    recent_pushes=pushed,
-                )
-                gov = record_gate_decision(gov, gate, at_iso=now_str)
-                gov_dirty = True
-                if gate["decision"] == "interrupt":
-                    if _deliver_all(title, text, route="./#/calendar", tag=f"soon-{t['id']}"):
-                        pushed += 1
-                else:
-                    quiet_deferred += 1
+            mins_left = max(0, round((t["at"] - now_ms) / 60000))
+            _dispatch_reach_item(
+                source_key=f"soon:{t['id']}:{t['at']}",
+                item_kind="reminder",
+                title=title,
+                text=text,
+                base_payload={"target_id": t["id"], "at": t["at"], "kind": t["kind"]},
+                relevance_score=90,
+                gate_item={"kind": "reminder", "title": title, "minutes_left": mins_left},
+                route="./#/calendar",
+                tag=f"soon-{t['id']}",
+            )
     if subs_dirty:
         push_cfg = dict(profile.get("push_channel") or {})
         push_cfg["web_push_subscriptions"] = [s for s in web_subs if s.get("endpoint") not in gone_endpoints]

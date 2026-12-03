@@ -268,6 +268,35 @@ class ImageTests(TestCase):
         with self.assertRaises(ValueError):
             recognize_timetable({'mode': 'image', 'image': big})
 
+    def test_image_mode_normalizes_chinese_week_strings_and_en_dashes(self):
+        samples = [
+            grid_cell(title='信号与系统', quote='信号与系统 1–16 周 @主楼201', weeks='1–16 周'),
+            grid_cell(title='数据结构', quote='数据结构 第1-4, 6-16周 @48教302', weeks='第1-4, 6-16周', start_period=1, end_period=2),
+            grid_cell(title='大学物理', quote='大学物理 1-16周(单) @48教105', weeks=['1–16周(单)'], parity='all'),
+            grid_cell(title='线性代数', quote='线性代数 [1, 16]', weeks=[1, 16]),
+            grid_cell(title='数字逻辑', quote='数字逻辑 [1,2,3,4]', weeks=[1, 2, 3, 4], start_period=1, end_period=2),
+        ]
+        result, _ = self.recognize({'courses': samples, 'periods_seen': {}, 'warnings': []}, periods=PERIODS)
+        titles = [r['title'] for r in result['routines']]
+        self.assertIn('信号与系统', titles)
+        self.assertIn('数据结构', titles)
+        self.assertIn('大学物理', titles)
+        self.assertIn('线性代数', titles)
+        self.assertIn('数字逻辑', titles)
+        self.assertEqual(next(c['parity'] for c in result['courses'] if c['title'] == '大学物理'), 'odd')
+        self.assertEqual(next(c['weeks'] for c in result['courses'] if c['title'] == '信号与系统'), [[1, 16]])
+        self.assertEqual(next(c['weeks'] for c in result['courses'] if c['title'] == '数据结构'), [[1, 4], [6, 16]])
+
+    def test_invalid_weeks_strings_or_bounds_are_still_rejected(self):
+        bad_courses = [
+            grid_cell(title='坏周次字符串', quote='x', weeks='随便写点'),
+            grid_cell(title='越界周次', quote='y', weeks=[[1, 40]]),
+            grid_cell(title='单双周非法', quote='z', weeks=[[1, 16]], parity='weird'),
+        ]
+        result, _ = self.recognize({'courses': bad_courses, 'periods_seen': {}, 'warnings': []}, periods=PERIODS)
+        self.assertEqual(result['routines'], [])
+        self.assertEqual(sum('未采用' in note for note in result['warnings']), 3)
+
 
 class ImageRouteTests(TimetableRouteTests):
     def test_image_mode_is_local_only_and_accepts_bodies_over_one_megabyte(self):

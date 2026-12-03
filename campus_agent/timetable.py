@@ -44,7 +44,7 @@ IMAGE_PROMPT = """你是“司序·知所先后”的课表读图模块。用户
 1. 每个课程格子输出一条。按格子所在的列确定星期（1—7表示周一到周日），按格子上下边缘对齐的行确定开始和结束节次。一个格子跨几行，就是连续几节。
 2. quote 抄写格子里的全部文字，包括“@”后的地点和被截断的“…”，不补字、不猜被截断的部分。title 是格子里的课程名部分。
 3. location 只写格子里“@”之后或明确的上课地点；“未安排地点”之类不算地点，写 null。
-4. 格子里写了周次（如“1-16周”“单周”）才填 weeks 与 parity，否则 weeks 为 []、parity 为 "all"。
+4. 格子里写了周次（如“1-16周”“1–16周”“单周”）时填 weeks 为整数区间二维列表 [[1,16]]，parity 为 "all" / "odd" / "even"；没写周次则 weeks 为 []、parity 为 "all"。
 5. periods_seen：如果截图侧边写了每节课的起止时刻，按节次抄下来（HH:MM）；没有写就为 {}。
 6. 不要推算日期，不要补截图里没有的课程；看不清、对不准行列的格子写进 warnings，宁可少写也不要猜。"""
 IMAGE_PREFIX = re.compile(r"^data:image/(png|jpeg|webp|gif);base64,")
@@ -110,6 +110,168 @@ def _periods(value: object) -> dict[int, tuple[str, str]]:
             raise ValueError("periods 每节需要 HH:MM 的 start 与 end，且结束晚于开始")
         table[int(key)] = (item["start"], item["end"])
     return table
+
+
+WEEK_PART_RE = re.compile(r"^(\d{1,2})\s*(?:[-~～—–至到]\s*(\d{1,2}))?$")
+WEEK_SPLIT_RE = re.compile(r"[,，、;；]+")
+PARITY_ALIASES = {
+    None: "all",
+    "": "all",
+    "all": "all",
+    "全": "all",
+    "全周": "all",
+    "odd": "odd",
+    "single": "odd",
+    "单": "odd",
+    "单周": "odd",
+    "even": "even",
+    "double": "even",
+    "双": "even",
+    "双周": "even",
+}
+
+
+def _normalize_parity(value: object) -> object:
+    if isinstance(value, str):
+        key = value.strip().lower()
+        return PARITY_ALIASES.get(key, value)
+    if value is None:
+        return "all"
+    return value
+
+
+def _parse_weeks_string(text: str) -> tuple[list[list[int]] | None, str | None]:
+    raw = text.strip()
+    if not raw:
+        return [], None
+    inferred_parity: str | None = None
+    if "单" in raw:
+        inferred_parity = "odd"
+    elif "双" in raw:
+        inferred_parity = "even"
+
+    cleaned = re.sub(r"[\(（\[\【]?(?:单|双|全)周?[\)）\]\】]?", "", raw)
+    cleaned = cleaned.replace("第", "").replace("周", "").strip()
+    if not cleaned:
+        return [], inferred_parity
+
+    ranges: list[list[int]] = []
+    for part in WEEK_SPLIT_RE.split(cleaned):
+        token = part.strip()
+        if not token:
+            continue
+        match = WEEK_PART_RE.match(token)
+        if not match:
+            return None, None
+        low = int(match.group(1))
+        high = int(match.group(2) or match.group(1))
+        if not (1 <= low <= high <= 30):
+            return None, None
+        ranges.append([low, high])
+    return (ranges, inferred_parity) if ranges else (None, None)
+
+
+def _int_like(value: object) -> int | None:
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _coalesce_int_weeks(nums: list[int], parity: object) -> tuple[list[list[int]], object]:
+    ordered = sorted(set(nums))
+    if len(ordered) == 1:
+        return [[ordered[0], ordered[0]]], parity
+    if len(ordered) == 2:
+        # [1, 16] is usually an unwrapped [low, high] range rather than two isolated weeks
+        return [[ordered[0], ordered[1]]], parity
+    diffs = {ordered[i + 1] - ordered[i] for i in range(len(ordered) - 1)}
+    if diffs == {2}:
+        parities = {n % 2 for n in ordered}
+        if len(parities) == 1 and parity == "all":
+            inferred = "odd" if next(iter(parities)) == 1 else "even"
+            return [[ordered[0], ordered[-1]]], inferred
+    ranges: list[list[int]] = []
+    start = end = ordered[0]
+    for n in ordered[1:]:
+        if n == end + 1:
+            end = n
+        else:
+            ranges.append([start, end])
+            start = end = n
+    ranges.append([start, end])
+    return ranges, parity
+
+
+def _normalize_weeks_and_parity(raw_weeks: object, raw_parity: object) -> tuple[object, object]:
+    parity = _normalize_parity(raw_parity)
+    if raw_weeks is None or (isinstance(raw_weeks, str) and not raw_weeks.strip()):
+        return [], parity
+    if isinstance(raw_weeks, str):
+        ranges, inferred = _parse_weeks_string(raw_weeks)
+        if ranges is not None:
+            if parity == "all" and inferred:
+                parity = inferred
+            return ranges, parity
+        return raw_weeks, parity
+    if not isinstance(raw_weeks, list):
+        return raw_weeks, parity
+    if not raw_weeks:
+        return [], parity
+
+    if all(type(item) is int for item in raw_weeks):
+        if not all(1 <= item <= 30 for item in raw_weeks):
+            return raw_weeks, parity
+        if len(raw_weeks) == 2 and raw_weeks[0] > raw_weeks[1]:
+            return raw_weeks, parity
+        return _coalesce_int_weeks(raw_weeks, parity)
+
+    ranges: list[list[int]] = []
+    inferred_parity: str | None = None
+    for item in raw_weeks:
+        if isinstance(item, (list, tuple)):
+            if len(item) == 2:
+                a, b = _int_like(item[0]), _int_like(item[1])
+                if a is None or b is None:
+                    return raw_weeks, parity
+                ranges.append([a, b])
+            elif len(item) == 1:
+                a = _int_like(item[0])
+                if a is None:
+                    return raw_weeks, parity
+                ranges.append([a, a])
+            else:
+                return raw_weeks, parity
+        elif isinstance(item, str):
+            sub, sub_parity = _parse_weeks_string(item)
+            if sub is None:
+                return raw_weeks, parity
+            ranges.extend(sub)
+            if sub_parity and inferred_parity is None:
+                inferred_parity = sub_parity
+        elif isinstance(item, dict):
+            a = _int_like(item.get("start") if "start" in item else item.get("from"))
+            b = _int_like(item.get("end") if "end" in item else item.get("to"))
+            if a is None or b is None:
+                return raw_weeks, parity
+            ranges.append([a, b])
+        else:
+            return raw_weeks, parity
+
+    if parity == "all" and inferred_parity:
+        parity = inferred_parity
+    return ranges, parity
+
+
+def _normalize_course(course: object) -> object:
+    if not isinstance(course, dict):
+        return course
+    copy = dict(course)
+    weeks, parity = _normalize_weeks_and_parity(copy.get("weeks"), copy.get("parity"))
+    copy["weeks"] = weeks
+    copy["parity"] = parity
+    return copy
 
 
 def _course_problem(course: object, text: str | None) -> str | None:
@@ -207,6 +369,7 @@ def recognize_timetable(payload: object) -> dict[str, Any]:
         warnings.extend(note for note in raw.get("warnings", []) if isinstance(note, str) and note.strip())
         kept = []
         for course in raw_courses[:MAX_COURSES]:
+            course = _normalize_course(course)
             problem = _course_problem(course, None)
             if problem:
                 title = course.get("title") if isinstance(course, dict) and isinstance(course.get("title"), str) else "某个格子"
@@ -232,6 +395,7 @@ def recognize_timetable(payload: object) -> dict[str, Any]:
         warnings.extend(note for note in raw.get("warnings", []) if isinstance(note, str) and note.strip())
     courses = []
     for course in raw_courses[:MAX_COURSES]:
+        course = _normalize_course(course)
         problem = _course_problem(course, text)
         if problem:
             title = course.get("title") if isinstance(course, dict) and isinstance(course.get("title"), str) else "某门课"

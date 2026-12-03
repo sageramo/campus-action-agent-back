@@ -11,9 +11,17 @@ services:
       - key: SIXU_PUBLIC_ORIGINS
         value: https://sageramo.github.io
       - key: SIXU_MODEL_DAILY_LIMIT
-        value: "1500"
+        value: "3000"
       - key: SIXU_MODEL_IP_DAILY_LIMIT
-        value: "300"
+        value: "600"
+      - key: SIXU_MODEL_MAX_CONCURRENCY
+        value: "10"
+      - key: SIXU_MODEL_PER_MINUTE_LIMIT
+        value: "60"
+      - key: SIXU_MODEL_PER_HOUR_LIMIT
+        value: "600"
+      - key: SIXU_PG_POOL_MAX
+        value: "12"
       # Secrets: set these in the Render dashboard, never in this file.
       - key: SIXU_MODEL_ACCESS_CODE
         sync: false

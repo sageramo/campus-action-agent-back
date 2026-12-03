@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+from queue import Empty, Full, LifoQueue
 import sqlite3
 import threading
 from typing import Any, Iterator
@@ -18,6 +19,37 @@ DEFAULT_DB_PATH = ROOT / "data" / "sixu_cloud.db"
 _DB_LOCK = threading.RLock()
 _INITIALIZED_TARGET: str | None = None
 _TEST_DB_PATH: str | None = None
+_PG_POOL_LOCK = threading.Lock()
+_PG_POOL_STATE: dict[str, Any] = {"target": None, "max": 0, "sem": None, "idle": None}
+
+
+def _pg_pool_max() -> int:
+    try:
+        val = int(os.environ.get("SIXU_PG_POOL_MAX", "12"))
+    except ValueError:
+        val = 12
+    return max(2, min(32, val))
+
+
+def _get_pg_pool(target: str) -> tuple[threading.BoundedSemaphore, LifoQueue]:
+    want_max = _pg_pool_max()
+    with _PG_POOL_LOCK:
+        if _PG_POOL_STATE["target"] != target or _PG_POOL_STATE["max"] != want_max or _PG_POOL_STATE["sem"] is None:
+            old_idle = _PG_POOL_STATE.get("idle")
+            if old_idle is not None:
+                while True:
+                    try:
+                        conn = old_idle.get_nowait()
+                        conn.close()
+                    except Empty:
+                        break
+                    except Exception:
+                        pass
+            _PG_POOL_STATE["target"] = target
+            _PG_POOL_STATE["max"] = want_max
+            _PG_POOL_STATE["sem"] = threading.BoundedSemaphore(want_max)
+            _PG_POOL_STATE["idle"] = LifoQueue(maxsize=want_max)
+        return _PG_POOL_STATE["sem"], _PG_POOL_STATE["idle"]
 
 
 def utc_now_iso() -> str:
@@ -46,37 +78,71 @@ def reset_db_for_tests(db_path: str | Path | None = None) -> None:
 @contextmanager
 def _connect() -> Iterator[tuple[str, Any]]:
     kind, target = _db_target()
+    if kind == "postgres":
+        try:
+            import psycopg
+            from psycopg.rows import dict_row
+        except ImportError as exc:
+            raise RuntimeError("使用 PostgreSQL DATABASE_URL 需要安装 psycopg[binary]") from exc
+        sem, idle = _get_pg_pool(target)
+        if not sem.acquire(timeout=15):
+            raise RuntimeError("数据库连接繁忙，请稍后再试")
+        conn = None
+        try:
+            while True:
+                try:
+                    candidate = idle.get_nowait()
+                except Empty:
+                    break
+                if getattr(candidate, "closed", False):
+                    continue
+                conn = candidate
+                break
+            if conn is None:
+                conn = psycopg.connect(target, row_factory=dict_row, connect_timeout=10)
+            yield kind, conn
+            conn.commit()
+            try:
+                idle.put_nowait(conn)
+                conn = None
+            except Full:
+                pass
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                conn = None
+            raise
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            sem.release()
+        return
+
     with _DB_LOCK:
-        if kind == "postgres":
-            try:
-                import psycopg
-                from psycopg.rows import dict_row
-            except ImportError as exc:
-                raise RuntimeError("使用 PostgreSQL DATABASE_URL 需要安装 psycopg[binary]") from exc
-            conn = psycopg.connect(target, row_factory=dict_row)
-            try:
-                yield kind, conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
-        else:
-            db_file = Path(target)
-            db_file.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(db_file), timeout=15.0, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA foreign_keys=ON")
-            try:
-                yield kind, conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
+        db_file = Path(target)
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_file), timeout=15.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            yield kind, conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
 
 def _sql(kind: str, query: str) -> str:
@@ -187,7 +253,10 @@ def ensure_db() -> None:
 
 def storage_status() -> dict[str, Any]:
     kind, _target = _db_target()
-    return {"backend": kind, "persistent_cloud": kind == "postgres"}
+    status: dict[str, Any] = {"backend": kind, "persistent_cloud": kind == "postgres"}
+    if kind == "postgres":
+        status["pool_max"] = _pg_pool_max()
+    return status
 
 
 def create_user_record(*, user_id: str, email: str, display_name: str, password_hash: str, profile_json: str, feedback_json: str, now: str) -> dict[str, Any]:

@@ -307,11 +307,13 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
             public_client = None
             if model_request and not local_extraction_allowed(self.client_address[0], self.headers.get("Origin")):
                 client = forwarded_client_ip(self.client_address[0], self.headers.get("X-Forwarded-For"))
-                refused = PUBLIC_MODEL_GATE.check(client, self.headers.get("Origin"), self.headers.get("X-Sixu-Access"))
+                auth_user = authenticate_header(self.headers.get("Authorization"))
+                actor_key = f"user:{auth_user['id']}" if auth_user else client
+                refused = PUBLIC_MODEL_GATE.check(client, self.headers.get("Origin"), self.headers.get("X-Sixu-Access"), actor_key=actor_key)
                 if refused:
                     message, status, code = refused
                     return json_response(self, {"error": message, "code": code}, status)
-                public_client = client
+                public_client = actor_key
             if model_request:
                 budget_error = EXTRACTION_BUDGET.acquire()
                 if budget_error:
@@ -418,12 +420,17 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class CampusThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+
 def run(host: str | None = None, port: int | None = None) -> None:
     init_db()
     start_background_scheduler()
     host = host or os.environ.get("HOST", "127.0.0.1")
     port = port or int(os.environ.get("PORT", "8765"))
-    server = ThreadingHTTPServer((host, port), CampusAgentHandler)
+    server = CampusThreadingHTTPServer((host, port), CampusAgentHandler)
     print(f"Campus Agent API running at http://{host}:{port}")
     server.serve_forever()
 

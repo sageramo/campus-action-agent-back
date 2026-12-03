@@ -84,7 +84,7 @@ class PublicAccessAPITests(APITests):
     def test_concurrency_rejection_refunds_public_daily_quota(self):
         from campus_agent.extraction_access import ExtractionBudget
         gate = PublicModelGate()
-        busy_budget = ExtractionBudget()
+        busy_budget = ExtractionBudget(max_concurrency=1)
         busy_budget.acquire()
         with patch.dict(os.environ, {**ENV, 'SIXU_MODEL_IP_DAILY_LIMIT': '1', 'SIXU_MODEL_DAILY_LIMIT': '1', 'DEEPSEEK_API_KEY': ''}), \
              patch('campus_agent.server.PUBLIC_MODEL_GATE', gate), \
@@ -97,6 +97,17 @@ class PublicAccessAPITests(APITests):
             status2, result2 = self.request('POST', '/api/v3/estimate-end', self.body,
                                             headers={'Origin': PAGE, 'X-Sixu-Access': 'ink-and-paper'})
             self.assertEqual((status2, result2['code']), (503, 'model_not_configured'))
+
+    def test_logged_in_users_sharing_venue_ip_have_isolated_quotas_and_lockouts(self):
+        with patch.dict(os.environ, {'SIXU_MODEL_ACCESS_CODE': 'ink-and-paper', 'SIXU_MODEL_DAILY_LIMIT': '10', 'SIXU_MODEL_IP_DAILY_LIMIT': '2'}):
+            gate = PublicModelGate(lambda: 1_800_000_000.0)
+            for _ in range(10):
+                gate.check('198.51.100.8', PAGE, 'wrong', actor_key='user:u1')
+            self.assertEqual(gate.check('198.51.100.8', PAGE, 'ink-and-paper', actor_key='user:u1')[2], 'access_code_locked')
+            self.assertIsNone(gate.check('198.51.100.8', PAGE, 'ink-and-paper', actor_key='user:u2'))
+            self.assertIsNone(gate.check('198.51.100.8', PAGE, 'ink-and-paper', actor_key='user:u2'))
+            self.assertEqual(gate.check('198.51.100.8', PAGE, 'ink-and-paper', actor_key='user:u2')[2], 'model_ip_daily_limit')
+            self.assertIsNone(gate.check('198.51.100.8', PAGE, 'ink-and-paper', actor_key='user:u3'))
 
 
 del APITests

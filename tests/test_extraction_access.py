@@ -28,7 +28,7 @@ class BudgetTests(unittest.TestCase):
             self.assertFalse(local_extraction_allowed('10.0.0.2', 'https://my-preview.invalid'))
 
     def test_concurrency_and_minute_limit_include_failed_calls(self):
-        clock = [0.0]; budget = ExtractionBudget(lambda: clock[0])
+        clock = [0.0]; budget = ExtractionBudget(lambda: clock[0], max_concurrency=1, per_minute=6, per_hour=60)
         self.assertIsNone(budget.acquire())
         self.assertIn('正在调用', budget.acquire()); budget.release()
         for _ in range(5):
@@ -38,7 +38,7 @@ class BudgetTests(unittest.TestCase):
         self.assertIsNone(budget.acquire()); budget.release()
 
     def test_hour_limit_and_recovery(self):
-        clock = [0.0]; budget = ExtractionBudget(lambda: clock[0])
+        clock = [0.0]; budget = ExtractionBudget(lambda: clock[0], max_concurrency=1, per_minute=6, per_hour=60)
         for minute in range(10):
             clock[0] = minute * 61
             for _ in range(6):
@@ -47,6 +47,14 @@ class BudgetTests(unittest.TestCase):
         self.assertIn('上限', budget.acquire())
         clock[0] = 3601
         self.assertIsNone(budget.acquire()); budget.release()
+
+    def test_multi_user_concurrency_allows_ten_simultaneous_calls(self):
+        clock = [0.0]; budget = ExtractionBudget(lambda: clock[0], max_concurrency=10, per_minute=60, per_hour=600)
+        for _ in range(10):
+            self.assertIsNone(budget.acquire())
+        self.assertIn('人数较多', budget.acquire())
+        budget.release()
+        self.assertIsNone(budget.acquire())
 
 
 class QuietHandler(CampusAgentHandler):
@@ -87,7 +95,7 @@ class ExtractHTTPTests(unittest.TestCase):
             rules.assert_not_called()
 
     def test_busy_budget_returns_429_without_model_call(self):
-        budget = ExtractionBudget(); budget.acquire()
+        budget = ExtractionBudget(max_concurrency=1); budget.acquire()
         with patch('campus_agent.server.EXTRACTION_BUDGET', budget), patch('campus_agent.server.extract_notice') as model:
             self.assertEqual(self.request()[0], 429)
             model.assert_not_called()

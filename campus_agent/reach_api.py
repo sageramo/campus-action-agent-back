@@ -132,7 +132,7 @@ def test_push(user: dict[str, Any], payload: object) -> dict[str, Any]:
         res = reach.deliver_web_push_all(
             subs,
             "司序 · 锁屏推送已通",
-            "网页关着也能弹出：每日 7:00 今日安排与 3 小时内截止提醒都会直达这里。",
+            "网页关着也能弹出：每日 7:00 早报（时序山水与手札烟水）以及落笔与点墨临近提醒都会直达这里。",
             url="./#/calendar",
             tag="sixu-test",
         )
@@ -166,5 +166,11 @@ def feed_for_token(token: str, *, now_ms: int | None = None) -> str | None:
     if settings["feed_version"] != version:
         return None  # 用户换过地址，旧的作废
     ws = get_workspace(user)
-    text, _counts = reach.ics_feed(ws.get("snapshot"), now_ms=now_ms or int(time.time() * 1000), lead=settings["lead_minutes"], name="司序 · 日程与截止")
+    text, _counts = reach.ics_feed(
+        ws.get("snapshot"),
+        now_ms=now_ms or int(time.time() * 1000),
+        lead=settings["lead_minutes"],
+        name="司序 · 日程与截止",
+        xieyi=ws.get("xieyi"),
+    )
     return text

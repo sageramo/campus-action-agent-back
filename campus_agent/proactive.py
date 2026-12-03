@@ -1,6 +1,7 @@
 """Proactive campus information sensing, SSRF-safe fetching, deadline radar, and cron scheduler (04/08)."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import hashlib
 from html.parser import HTMLParser
@@ -468,6 +469,7 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
     ws = get_workspace(user)
     snap = ws.get("snapshot") if isinstance(ws.get("snapshot"), dict) else None
     focus = ws.get("focus") if isinstance(ws.get("focus"), dict) else None
+    xieyi = ws.get("xieyi") if isinstance(ws.get("xieyi"), dict) else None
     zone = get_zone()
     now_dt = _instant(now_iso, "now").astimezone(zone) if now_iso else datetime.now(zone)
     now_ms = int(now_dt.timestamp() * 1000)
@@ -492,7 +494,7 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
         return did
 
     if settings["digest"] and now_dt.hour == reach.DIGEST_HOUR:
-        digest = reach.daily_digest(snap, now_ms)
+        digest = reach.daily_digest(snap, now_ms, xieyi=xieyi)
         if digest:
             title, text = digest
             if insert_inbox_item_if_new(
@@ -515,7 +517,7 @@ def reach_user(user: dict[str, Any], *, now_iso: str | None = None) -> dict[str,
                 else:
                     quiet_deferred += 1
     if settings["soon"]:
-        for t in reach.soon_items(snap, now_ms):
+        for t in reach.soon_items(snap, now_ms, xieyi=xieyi):
             title, text = reach.soon_text(t, now_ms)
             if insert_inbox_item_if_new(
                 item_id=f"inb-{secrets.token_hex(6)}", user_id=user["id"], item_kind="reminder", title=title[:100], summary=text[:240],
@@ -623,6 +625,7 @@ def get_governance_overview(user: dict[str, Any], *, now_iso: str | None = None)
     snap = ws.get("snapshot") if isinstance(ws.get("snapshot"), dict) else None
     focus = ws.get("focus") if isinstance(ws.get("focus"), dict) else None
     xieyi = ws.get("xieyi") if isinstance(ws.get("xieyi"), dict) else None
+    xieyi = ws.get("xieyi") if isinstance(ws.get("xieyi"), dict) else None
     zone = get_zone()
     now_dt = _instant(now_iso, "now").astimezone(zone) if now_iso else datetime.now(zone)
     now_ms = int(now_dt.timestamp() * 1000)
@@ -721,25 +724,44 @@ def run_cron_tick(*, job: str = "all", user: dict[str, Any] | None = None, fetch
     users = [user] if user is not None else list_all_users()
     if job not in {"all", "sense", "deadlines", "weekly_report", "reach"}:
         raise ValueError("job 只能是 all、sense、deadlines、reach 或 weekly_report")
-    subs_checked = 0
-    opportunities = 0
-    alerts = 0
-    reports = 0
-    pushes = 0
-    for u in users:
-        if job in {"all", "sense"}:
-            res = sense_user_subscriptions(u, fetcher=fetcher, now_iso=now_iso)
-            subs_checked += res["checked"]
-            opportunities += res["created"]
-        if job in {"all", "deadlines"}:
-            res = scan_user_deadlines(u, now_iso=now_iso)
-            alerts += res["alerts"]
-        if job in {"all", "reach"}:
-            pushes += reach_user(u, now_iso=now_iso)["pushed"]
-        if job == "weekly_report":
-            res = save_weekly_report_to_inbox(u, now_iso=now_iso)
-            if res.get("inbox_saved"):
-                reports += 1
+
+    def _run_one_user(u: dict[str, Any]) -> tuple[int, int, int, int, int, int]:
+        u_subs = 0
+        u_opps = 0
+        u_alerts = 0
+        u_reports = 0
+        u_pushes = 0
+        try:
+            if job in {"all", "sense"}:
+                res = sense_user_subscriptions(u, fetcher=fetcher, now_iso=now_iso)
+                u_subs += res["checked"]
+                u_opps += res["created"]
+            if job in {"all", "deadlines"}:
+                res = scan_user_deadlines(u, now_iso=now_iso)
+                u_alerts += res["alerts"]
+            if job in {"all", "reach"}:
+                u_pushes += reach_user(u, now_iso=now_iso)["pushed"]
+            if job == "weekly_report":
+                res = save_weekly_report_to_inbox(u, now_iso=now_iso)
+                if res.get("inbox_saved"):
+                    u_reports += 1
+            return u_subs, u_opps, u_alerts, u_reports, u_pushes, 0
+        except Exception as exc:
+            print("[cron] user tick error:", u.get("id"), exc)
+            return u_subs, u_opps, u_alerts, u_reports, u_pushes, 1
+
+    if len(users) <= 1:
+        results = [_run_one_user(u) for u in users]
+    else:
+        with ThreadPoolExecutor(max_workers=min(8, len(users))) as pool:
+            results = list(pool.map(_run_one_user, users))
+
+    subs_checked = sum(r[0] for r in results)
+    opportunities = sum(r[1] for r in results)
+    alerts = sum(r[2] for r in results)
+    reports = sum(r[3] for r in results)
+    pushes = sum(r[4] for r in results)
+    errors = sum(r[5] for r in results)
     return {
         "ok": True,
         "job": job,
@@ -749,6 +771,7 @@ def run_cron_tick(*, job: str = "all", user: dict[str, Any] | None = None, fetch
         "deadline_alerts_created": alerts,
         "weekly_reports_created": reports,
         "pushes_sent": pushes,
+        "errors": errors,
     }
 
 

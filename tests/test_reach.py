@@ -166,6 +166,131 @@ class ReachApiTests(unittest.TestCase):
         self.assertEqual(self.req("GET", rotated["feed_path"])[0], 200)
         self.assertEqual(self.req("GET", "/api/v3/calendar/feed/nope.0.abc.ics")[0], 404)
 
+    def test_digest_soon_and_ics_cover_shanshui_and_dianmo_excluding_routines(self):
+        snap = {
+            "schema_version": 3,
+            "revision": 1,
+            "timezone": "Asia/Shanghai",
+            "reference_time": "2026-11-25T07:00:00+08:00",
+            "sources": [],
+            "daily_window": [{"start": "08:00", "end": "22:00"} for _ in range(7)],
+            "routines_confirmed": True,
+            "routines": [
+                {
+                    "id": "r-morning",
+                    "title": "高数课",
+                    "weekdays": [3],
+                    "start": "08:00",
+                    "end": "09:40",
+                    "from": "2026-09-07",
+                    "until": "2027-01-10",
+                    "week_interval": 1,
+                    "skip_dates": [],
+                    "location": "1教",
+                    "source_id": None,
+                }
+            ],
+            "free_adjustments": [],
+            "events": [
+                {
+                    "id": "e1",
+                    "title": "项目路演",
+                    "start_at": "2026-11-25T15:00:00+08:00",
+                    "end_at": "2026-11-25T16:00:00+08:00",
+                    "kind": "temporary",
+                    "status": "active",
+                    "location": None,
+                    "source_id": None,
+                    "evidence": [],
+                    "notes": [],
+                }
+            ],
+            "tasks": [
+                {
+                    "id": "t-luobi-nextweek",
+                    "title": "课程设计论文",
+                    "deadline_at": "2026-12-02T23:59:00+08:00",
+                    "estimate_minutes": 60,
+                    "splittable": False,
+                    "min_block_minutes": None,
+                    "earliest_start_at": None,
+                    "priority": None,
+                    "status": "active",
+                    "location": None,
+                    "materials": [],
+                    "source_id": None,
+                    "evidence": [],
+                    "notes": [],
+                },
+                {
+                    "id": "t-dianmo-bu",
+                    "title": "健身训练",
+                    "deadline_at": "2026-11-25T18:00:00+08:00",
+                    "estimate_minutes": None,
+                    "splittable": True,
+                    "min_block_minutes": None,
+                    "earliest_start_at": "2026-11-25T13:30:00+08:00",
+                    "priority": None,
+                    "status": "active",
+                    "location": None,
+                    "materials": [],
+                    "source_id": None,
+                    "evidence": [],
+                    "notes": ["个人任务"],
+                },
+                {
+                    "id": "t-dianmo-tmr",
+                    "title": "背专业词汇",
+                    "deadline_at": "2026-11-26T23:59:00+08:00",
+                    "estimate_minutes": None,
+                    "splittable": True,
+                    "min_block_minutes": None,
+                    "earliest_start_at": "2026-11-26T00:00:00+08:00",
+                    "priority": None,
+                    "status": "active",
+                    "location": None,
+                    "materials": [],
+                    "source_id": None,
+                    "evidence": [],
+                    "notes": ["个人任务"],
+                },
+            ],
+        }
+        xieyi = {
+            "slots": {"t-dianmo-bu": "bu"},
+            "notes": [
+                {"id": "xn-1", "date": "2026-11-25", "slot": "mu", "title": "复盘答辩PPT", "done": False},
+            ],
+        }
+        title, text = reach.daily_digest(snap, ms("2026-11-25T07:10:00+08:00"), xieyi=xieyi)
+        self.assertIn("今日安排 · 11月25日", title)
+        self.assertNotIn("高数课", text)
+        self.assertIn("15:00 开始 项目路演", text)
+        self.assertIn("落笔 课程设计论文", text)
+        self.assertIn("晡·下午 点墨 健身训练", text)
+        self.assertIn("暮·晚间 点墨 复盘答辩PPT", text)
+        self.assertIn("明天截止：背专业词汇", text)
+
+        # At 16:00, dianmo t-dianmo-bu (18:00) is within 3h soon window -> included!
+        soon_bu = reach.soon_items(snap, ms("2026-11-25T16:00:00+08:00"), xieyi=xieyi)
+        self.assertTrue(any(item["id"] == "t-dianmo-bu" and item["kind"] == "dianmo" for item in soon_bu))
+        dm_title, dm_body = reach.soon_text([item for item in soon_bu if item["id"] == "t-dianmo-bu"][0], ms("2026-11-25T16:00:00+08:00"))
+        self.assertEqual(dm_title, "健身训练 · 还有 2 小时截止")
+        self.assertIn("手札烟水（晡·下午）", dm_body)
+
+        # Scheduled 落笔 work block starting soon (at 09:40 -> 10:40, tested at 08:40) triggers work reminder
+        soon_wk = reach.soon_items(snap, ms("2026-11-25T08:40:00+08:00"), xieyi=xieyi)
+        wk_items = [item for item in soon_wk if item["kind"] == "work"]
+        self.assertTrue(wk_items, f"expected scheduled work block in {soon_wk}")
+        wk_title, wk_body = reach.soon_text(wk_items[0], ms("2026-11-25T08:40:00+08:00"))
+        self.assertIn("落笔 · 课程设计论文", wk_title)
+        self.assertIn("已排落笔块", wk_body)
+
+        # ICS feed includes 点墨 items from both personal tasks and xieyi.notes
+        ics, _counts = reach.ics_feed(snap, now_ms=ms("2026-11-25T07:00:00+08:00"), lead=30, xieyi=xieyi)
+        self.assertIn("SUMMARY:点墨｜健身训练", ics)
+        self.assertIn("SUMMARY:点墨｜复盘答辩PPT", ics)
+
 
 if __name__ == "__main__":
     unittest.main()

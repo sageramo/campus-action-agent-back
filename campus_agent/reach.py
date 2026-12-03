@@ -27,6 +27,17 @@ DEFAULT_LEAD_MINUTES = 30
 SOON_HOURS = 3
 DIGEST_HOUR = 7  # 北京时间 7 点那一轮 cron 发今日安排
 WEEKDAY_ICS = ["", "MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+XIEYI_SLOTS: dict[str, tuple[str, str, str]] = {
+    "chen": ("晨·上午", "06:00", "12:00"),
+    "wu": ("午·中午", "12:00", "13:30"),
+    "bu": ("晡·下午", "13:30", "18:00"),
+    "mu": ("暮·晚间", "18:00", "23:59"),
+}
+_LEGACY_SLOT_ENDS: dict[tuple[str, str], str] = {
+    ("12:00", "14:00"): "wu",
+    ("14:00", "18:30"): "bu",
+    ("18:30", "23:59"): "mu",
+}
 
 
 # ---- 订阅口令 ------------------------------------------------------------------------------------------
@@ -112,24 +123,91 @@ def _active(item: dict[str, Any]) -> bool:
     return item.get("status") in (None, "active")
 
 
-# ---- 要提醒的时刻（与前端 reminders.js 的 reminderTargets 同一口径）--------------------------------------
-def reminder_targets(snapshot: dict[str, Any] | None, now_ms: int) -> list[dict[str, Any]]:
-    if not isinstance(snapshot, dict):
-        return []
+def _is_personal_task(task: dict[str, Any]) -> bool:
+    notes = task.get("notes")
+    return isinstance(notes, list) and "个人任务" in notes
+
+
+def _infer_dianmo_slot(task: dict[str, Any], xieyi_slots: dict[str, Any]) -> str | None:
+    tid = str(task.get("id") or "")
+    if tid and tid in xieyi_slots and str(xieyi_slots[tid]) in XIEYI_SLOTS:
+        return str(xieyi_slots[tid])
+    s_ms = _ms(task.get("earliest_start_at"))
+    e_ms = _ms(task.get("deadline_at"))
+    if s_ms is None or e_ms is None:
+        return None
+    s_bj = _bj(s_ms)
+    e_bj = _bj(e_ms)
+    if s_bj.date() != e_bj.date():
+        return None
+    pair = (s_bj.strftime("%H:%M"), e_bj.strftime("%H:%M"))
+    for key, (_label, st, en) in XIEYI_SLOTS.items():
+        if pair == (st, en):
+            return key
+    return _LEGACY_SLOT_ENDS.get(pair)
+
+
+# ---- 要提醒的时刻（覆盖时序山水与手札烟水「点墨」）---------------------------------------------------
+def reminder_targets(snapshot: dict[str, Any] | None, now_ms: int, *, xieyi: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    x_obj = xieyi if isinstance(xieyi, dict) else {}
+    x_slots = x_obj.get("slots") if isinstance(x_obj.get("slots"), dict) else {}
     targets: list[dict[str, Any]] = []
-    for task in snapshot.get("tasks") or []:
+    existing_task_ids: set[str] = set()
+    for task in snap.get("tasks") or []:
         if not isinstance(task, dict) or not _active(task):
             continue
+        tid = str(task.get("id") or "task")
+        existing_task_ids.add(tid)
+        slot = _infer_dianmo_slot(task, x_slots)
         at = _ms(task.get("deadline_at"))
+        if at is None:
+            earliest = task.get("earliest_start_at")
+            if isinstance(earliest, str) and len(earliest) >= 10:
+                end_hm = XIEYI_SLOTS[slot][2] if slot in XIEYI_SLOTS else "23:59"
+                at = _ms(f"{earliest[:10]}T{end_hm}:00+08:00")
         if at is not None and at > now_ms:
-            targets.append({"id": str(task.get("id") or "task"), "kind": "deadline", "title": task.get("title") or "未命名的事", "at": at, "end": None, "location": task.get("location")})
-    for event in snapshot.get("events") or []:
+            is_dianmo = _is_personal_task(task) and task.get("estimate_minutes") is None
+            entry: dict[str, Any] = {
+                "id": tid,
+                "kind": "dianmo" if is_dianmo else "deadline",
+                "title": task.get("title") or "未命名的事",
+                "at": at,
+                "end": None,
+                "location": task.get("location"),
+            }
+            if is_dianmo and slot:
+                entry["slot"] = slot
+            targets.append(entry)
+    for event in snap.get("events") or []:
         if not isinstance(event, dict) or not _active(event):
             continue
         at = _ms(event.get("start_at"))
         if at is not None and at > now_ms:
             kind = "appointment" if event.get("kind") == "appointment" else "event"
             targets.append({"id": str(event.get("id") or "event"), "kind": kind, "title": event.get("title") or "未命名的事", "at": at, "end": _ms(event.get("end_at")), "location": event.get("location")})
+    for note in x_obj.get("notes") or []:
+        if not isinstance(note, dict) or note.get("done"):
+            continue
+        promoted = str(note.get("promotedTaskId") or "")
+        if promoted and promoted in existing_task_ids:
+            continue
+        date_s = str(note.get("date") or "").strip()
+        slot_k = str(note.get("slot") or "").strip()
+        title_s = str(note.get("title") or "").strip()
+        if not title_s or len(date_s) != 10 or slot_k not in XIEYI_SLOTS:
+            continue
+        at = _ms(f"{date_s}T{XIEYI_SLOTS[slot_k][2]}:00+08:00")
+        if at is not None and at > now_ms:
+            targets.append({
+                "id": str(note.get("id") or f"xn-{date_s}-{slot_k}"),
+                "kind": "dianmo",
+                "title": title_s,
+                "at": at,
+                "end": None,
+                "location": None,
+                "slot": slot_k,
+            })
     targets.sort(key=lambda t: t["at"])
     return targets
 
@@ -171,7 +249,7 @@ def _work_blocks(snapshot: dict[str, Any], now_ms: int) -> list[dict[str, Any]]:
     return blocks
 
 
-def ics_feed(snapshot: dict[str, Any] | None, *, now_ms: int, lead: int = DEFAULT_LEAD_MINUTES, name: str = "司序") -> tuple[str, dict[str, int]]:
+def ics_feed(snapshot: dict[str, Any] | None, *, now_ms: int, lead: int = DEFAULT_LEAD_MINUTES, name: str = "司序", xieyi: dict[str, Any] | None = None) -> tuple[str, dict[str, int]]:
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
@@ -195,14 +273,19 @@ def ics_feed(snapshot: dict[str, Any] | None, *, now_ms: int, lead: int = DEFAUL
     snap = snapshot if isinstance(snapshot, dict) else {}
     horizon = now_ms + FEED_HORIZON_DAYS * 86400000
     counts = {"deadlines": 0, "events": 0, "routines": 0, "work": 0}
-    for t in reminder_targets(snap, now_ms):
+    for t in reminder_targets(snap, now_ms, xieyi=xieyi):
         if t["at"] > horizon:
             continue
-        deadline = t["kind"] == "deadline"
+        deadline = t["kind"] in ("deadline", "dianmo")
         counts["deadlines" if deadline else "events"] += 1
         end = t["at"] if deadline else (t["end"] or t["at"] + 3600000)
         start = t["at"] - 15 * 60000 if deadline else t["at"]
-        summary = f"截止｜{t['title']}" if deadline else f"{'约定' if t['kind'] == 'appointment' else '突发'}｜{t['title']}"
+        if t["kind"] == "dianmo":
+            summary = f"点墨｜{t['title']}"
+        elif t["kind"] == "deadline":
+            summary = f"截止｜{t['title']}"
+        else:
+            summary = f"{'约定' if t['kind'] == 'appointment' else '突发'}｜{t['title']}"
         lines += ["BEGIN:VEVENT", f"UID:{t['id']}-{t['at']}@sixu.marshal", f"DTSTAMP:{_stamp(now_ms)}", f"DTSTART:{_stamp(start)}", f"DTEND:{_stamp(end)}", f"SUMMARY:{_escape(summary)}"]
         if t.get("location"):
             lines.append(f"LOCATION:{_escape(t['location'])}")
@@ -360,30 +443,71 @@ def _hm(ms: int) -> str:
     return _bj(ms).strftime("%H:%M")
 
 
-def daily_digest(snapshot: dict[str, Any] | None, now_ms: int) -> tuple[str, str] | None:
-    """今天要做的：今天的突发/约定、今天与明天截止的事。什么都没有就不发。"""
+def daily_digest(snapshot: dict[str, Any] | None, now_ms: int, *, xieyi: dict[str, Any] | None = None) -> tuple[str, str] | None:
+    """今天要做的：时序山水（除底色外：截止、突发/约定、已排落笔块）+ 手札烟水（点墨）+ 明天截止预告。"""
+    snap = snapshot if isinstance(snapshot, dict) else {}
     today = _bj(now_ms).date()
-    targets = reminder_targets(snapshot, now_ms - 6 * 3600000)
-    today_items = [t for t in targets if _bj(t["at"]).date() == today]
-    tomorrow_dl = [t for t in targets if t["kind"] == "deadline" and _bj(t["at"]).date() == today + timedelta(days=1)]
-    if not today_items and not tomorrow_dl:
+    window_start = now_ms - 6 * 3600000
+    targets = reminder_targets(snap, window_start, xieyi=xieyi)
+    today_shanshui = [t for t in targets if _bj(t["at"]).date() == today and t["kind"] in ("deadline", "event", "appointment")]
+    shanshui_task_ids = {t["id"] for t in today_shanshui if t["kind"] == "deadline"}
+    today_work = [b for b in _work_blocks(snap, window_start) if _bj(b["_s"]).date() == today and b.get("task_id") not in shanshui_task_ids]
+    today_dianmo = [t for t in targets if _bj(t["at"]).date() == today and t["kind"] == "dianmo"]
+    tomorrow_dl = [t for t in targets if t["kind"] in ("deadline", "dianmo") and _bj(t["at"]).date() == today + timedelta(days=1)]
+    if not today_shanshui and not today_work and not today_dianmo and not tomorrow_dl:
         return None
-    lines = []
-    for t in today_items[:8]:
+    lines: list[str] = []
+    for t in today_shanshui[:6]:
         verb = "截止" if t["kind"] == "deadline" else "开始"
         lines.append(f"· {_hm(t['at'])} {verb} {t['title']}" + (f"（{t['location']}）" if t.get("location") else ""))
+    for b in today_work[:4]:
+        lines.append(f"· {_hm(b['_s'])}-{_hm(b['_e'])} 落笔 {b.get('title') or '待办事项'}")
+    for t in today_dianmo[:6]:
+        slot_k = str(t.get("slot") or "")
+        slot_label = XIEYI_SLOTS[slot_k][0] if slot_k in XIEYI_SLOTS else "今日"
+        lines.append(f"· {slot_label} 点墨 {t['title']}")
+    lines = lines[:10]
     if tomorrow_dl:
         lines.append("明天截止：" + "、".join(t["title"] for t in tomorrow_dl[:5]))
-    title = f"今日安排 · {today.month}月{today.day}日 · {len(today_items)} 件"
+    total_today = len(today_shanshui) + len(today_work) + len(today_dianmo)
+    if total_today:
+        title = f"今日安排 · {today.month}月{today.day}日 · {total_today} 件"
+    else:
+        tomorrow = today + timedelta(days=1)
+        title = f"明日预告 · {tomorrow.month}月{tomorrow.day}日 · {len(tomorrow_dl)} 件"
     return title, "\n".join(lines)
 
 
-def soon_items(snapshot: dict[str, Any] | None, now_ms: int, hours: int = SOON_HOURS) -> list[dict[str, Any]]:
-    return [t for t in reminder_targets(snapshot, now_ms) if t["at"] <= now_ms + hours * 3600000]
+def soon_items(snapshot: dict[str, Any] | None, now_ms: int, hours: int = SOON_HOURS, *, xieyi: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    horizon = now_ms + hours * 3600000
+    items = [t for t in reminder_targets(snap, now_ms, xieyi=xieyi) if t["at"] <= horizon]
+    covered_task_ids = {t["id"] for t in items if t["kind"] in ("deadline", "dianmo")}
+    for block in _work_blocks(snap, now_ms):
+        if block["_s"] > now_ms and block["_s"] <= horizon and block.get("task_id") not in covered_task_ids:
+            items.append({
+                "id": f"work-{block.get('task_id') or 'task'}-{block['_s']}",
+                "kind": "work",
+                "title": block.get("title") or "待办事项",
+                "at": block["_s"],
+                "end": block["_e"],
+                "location": None,
+            })
+    items.sort(key=lambda t: t["at"])
+    return items
 
 
 def soon_text(t: dict[str, Any], now_ms: int) -> tuple[str, str]:
     left = max(1, round((t["at"] - now_ms) / 60000))
     left_text = f"{left // 60} 小时 {left % 60} 分" if left >= 60 and left % 60 else (f"{left // 60} 小时" if left >= 60 else f"{left} 分钟")
-    verb = "截止" if t["kind"] == "deadline" else "开始"
+    kind = t.get("kind")
+    if kind == "dianmo":
+        slot_k = str(t.get("slot") or "")
+        slot_label = XIEYI_SLOTS[slot_k][0] if slot_k in XIEYI_SLOTS else ""
+        detail = f"手札烟水（{slot_label}）· {_hm(t['at'])} 截止" if slot_label else f"手札烟水 · {_hm(t['at'])} 截止"
+        return f"{t['title']} · 还有 {left_text}截止", detail
+    if kind == "work":
+        detail = f"{_hm(t['at'])}-{_hm(t['end'])} 已排落笔块" if t.get("end") else f"{_hm(t['at'])} 开始落笔"
+        return f"落笔 · {t['title']} · 还有 {left_text}开始", detail
+    verb = "截止" if kind == "deadline" else "开始"
     return f"{t['title']} · 还有 {left_text}{verb}", f"{_hm(t['at'])} {verb}" + (f" · {t['location']}" if t.get("location") else "")

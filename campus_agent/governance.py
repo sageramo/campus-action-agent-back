@@ -543,6 +543,9 @@ def detect_dropped_threads(
     zone = get_zone()
     bj_now = datetime.fromtimestamp(now_ms / 1000, tz=zone)
     today_ymd = bj_now.date().isoformat()
+    week_start_date = bj_now.date() - timedelta(days=bj_now.isoweekday() - 1)
+    week_start_ymd = week_start_date.isoformat()
+    week_start_ms = int(datetime.combine(week_start_date, datetime.min.time(), tzinfo=zone).timestamp() * 1000)
     snap = snapshot if isinstance(snapshot, dict) else {}
     xy = xieyi if isinstance(xieyi, dict) else {}
     slots = xy.get("slots") if isinstance(xy.get("slots"), dict) else {}
@@ -568,13 +571,12 @@ def detect_dropped_threads(
                 "actions": [{"act": "catch_in", "label": "收进砚池"}, {"act": "dismiss_catch", "label": "不必理会"}],
             })
 
-    # 2. Stale undone 手札 notes dated 1..7 days ago
-    min_note_ymd = (bj_now.date() - timedelta(days=7)).isoformat()
+    # 2. Stale undone 手札 notes within the current Monday-Sunday week before today
     for note in xy.get("notes") or []:
         if not isinstance(note, dict) or note.get("done") or note.get("promotedTaskId"):
             continue
         ndate = str(note.get("date") or "")
-        if min_note_ymd <= ndate < today_ymd:
+        if week_start_ymd <= ndate < today_ymd:
             threads.append({
                 "id": f"dt-note-{note.get('id')}",
                 "kind": "stale_handnote",
@@ -603,7 +605,7 @@ def detect_dropped_threads(
         if iso_ms is None:
             continue
         ndate = datetime.fromtimestamp(iso_ms / 1000, tz=zone).date().isoformat()
-        if min_note_ymd <= ndate < today_ymd:
+        if week_start_ymd <= ndate < today_ymd:
             threads.append({
                 "id": f"dt-task-{tid}",
                 "kind": "stale_handnote",
@@ -628,7 +630,7 @@ def detect_dropped_threads(
         if is_personal or tid in slots:
             continue
         created_ms = _ms(task.get("created_at"))
-        if created_ms is not None and (now_ms - created_ms) >= 2 * _DAY_MS:
+        if created_ms is not None and created_ms >= week_start_ms and (now_ms - created_ms) >= 2 * _DAY_MS:
             days_old = max(2, int((now_ms - created_ms) // _DAY_MS))
             threads.append({
                 "id": f"dt-meta-{tid}",
@@ -640,11 +642,13 @@ def detect_dropped_threads(
                 "actions": [{"act": "open_item", "label": "去笔墨补全"}],
             })
 
-    # 4. Dormant 草堂拾遗 wishes >= 5 days (or >= 1 day if aligned with active goals)
+    # 4. Dormant 草堂拾遗 wishes >= 5 days (or >= 1 day if aligned with active goals) within current week
     for wish in xy.get("wishes") or []:
         if not isinstance(wish, dict) or wish.get("status") != "open":
             continue
         created_ms = int(wish.get("createdAt") or now_ms)
+        if created_ms < week_start_ms:
+            continue
         age_days = max(0, (now_ms - created_ms) / _DAY_MS)
         goal_hit = next((g for g in active_goals if _shared_bigrams(wish.get("title", ""), g) >= 2), "")
         if age_days >= 5 or (goal_hit and age_days >= 1):

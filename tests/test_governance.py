@@ -161,6 +161,46 @@ class GovernanceTests(unittest.TestCase):
         self.assertEqual([t["kind"] for t in p_threads], ["stale_handnote"])
         self.assertEqual(p_threads[0]["ref_id"], "pt-1")
 
+    def test_dropped_threads_excludes_previous_weeks(self):
+        mon_ms = int(proactive._instant("2026-12-07T15:30:00+08:00", "now").timestamp() * 1000)
+        prev_snap = {
+            "tasks": [
+                {"id": "old-meta", "title": "上周缺截止任务", "status": "active", "deadline_at": None, "created_at": "2026-12-04T10:00:00+08:00", "notes": []},
+                {"id": "old-pt", "title": "上周日个人任务", "status": "active", "earliest_start_at": "2026-12-06T09:00:00+08:00", "deadline_at": "2026-12-06T12:00:00+08:00", "notes": ["个人"]},
+            ]
+        }
+        prev_xieyi = {
+            "goals": [{"id": "g1", "title": "信号与系统期末复习", "done": False}],
+            "notes": [{"id": "old-n", "date": "2026-12-06", "slot": "chen", "title": "周日未勾手札", "done": False}],
+            "wishes": [
+                {"id": "old-w1", "title": "cpp期末项目", "kind": "note", "status": "open", "createdAt": int(proactive._instant("2026-11-30T10:00:00+08:00", "w1").timestamp() * 1000)},
+                {"id": "old-w2", "title": "信号与系统期末复习笔记", "kind": "note", "status": "open", "createdAt": int(proactive._instant("2026-12-05T10:00:00+08:00", "w2").timestamp() * 1000)},
+            ],
+            "slots": {"old-pt": "chen"},
+        }
+        inbox = [
+            {"id": "up-1", "kind": "opportunity", "status": "unread", "title": "本周即将截止机会", "payload": {"suggested_task": {"deadline_at": "2026-12-08T18:00:00+08:00"}}},
+        ]
+        mon_threads = detect_dropped_threads(prev_snap, prev_xieyi, inbox, mon_ms)
+        self.assertEqual([t["ref_id"] for t in mon_threads], ["up-1"])
+
+        sun_ms = int(proactive._instant("2026-12-13T16:00:00+08:00", "sun").timestamp() * 1000)
+        mixed_snap = {
+            "tasks": prev_snap["tasks"] + [
+                {"id": "cur-meta", "title": "本周周二缺截止任务", "status": "active", "deadline_at": None, "created_at": "2026-12-08T10:00:00+08:00", "notes": []},
+            ]
+        }
+        mixed_xieyi = {
+            **prev_xieyi,
+            "notes": prev_xieyi["notes"] + [{"id": "cur-n", "date": "2026-12-10", "slot": "chen", "title": "周四未勾手札", "done": False}],
+            "wishes": [
+                {"id": "prev-edge-w", "title": "上周最后时刻拾遗", "kind": "note", "status": "open", "createdAt": int(proactive._instant("2026-12-06T23:59:00+08:00", "pw").timestamp() * 1000)},
+                {"id": "cur-w", "title": "周一新建拾遗", "kind": "note", "status": "open", "createdAt": int(proactive._instant("2026-12-07T00:00:00+08:00", "cw").timestamp() * 1000)},
+            ],
+        }
+        sun_threads = detect_dropped_threads(mixed_snap, mixed_xieyi, [], sun_ms)
+        self.assertEqual({t["ref_id"] for t in sun_threads}, {"cur-meta", "cur-n", "cur-w"})
+
     def test_governance_api_audit_rescue_and_reach_quiet_suppression(self):
         st, reg = self.req("POST", "/api/v3/auth/register", {"email": "gov@example.edu.cn", "password": "password123"})
         self.assertEqual(st, 200)

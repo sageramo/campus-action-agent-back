@@ -35,6 +35,7 @@ def default_governance() -> dict[str, Any]:
         "filtered_audit": [],
         "gate_stats": {"interrupted": 0, "quiet_deferred": 0, "quiet_archived": 0},
         "gate_log": [],
+        "thread_states": {},
         "trust": {
             "categories": {
                 k: {"accepted": 0, "rejected": 0, "undone": 0, "level": 1}
@@ -132,7 +133,52 @@ def normalize_governance(raw: object) -> dict[str, Any]:
                     "undone": und,
                     "level": lvl,
                 }
+
+    raw_states = raw.get("thread_states")
+    if isinstance(raw_states, dict):
+        states: dict[str, dict[str, Any]] = {}
+        for tid, rec in list(raw_states.items())[:200]:
+            k = _clean_str(tid, 120)
+            if not k or not isinstance(rec, dict):
+                continue
+            st = str(rec.get("state") or "").strip().lower()
+            if st not in {"ignored", "snoozed"}:
+                continue
+            until = _clean_str(rec.get("until"), 40) or None if st == "snoozed" else None
+            states[k] = {
+                "state": st,
+                "until": until,
+                "updated_at": _clean_str(rec.get("updated_at"), 40),
+            }
+        base["thread_states"] = states
     return base
+
+
+def set_thread_state(
+    governance: dict[str, Any],
+    thread_id: str,
+    action: str,
+    *,
+    now_iso: str,
+    days: int = 7,
+) -> dict[str, Any]:
+    gov = normalize_governance(governance)
+    tid = _clean_str(thread_id, 120)
+    if not tid:
+        raise ValueError("请提供有效的 thread_id")
+    states = gov["thread_states"]
+    if action == "restore_thread":
+        states.pop(tid, None)
+        return gov
+    if action == "ignore_thread":
+        states[tid] = {"state": "ignored", "until": None, "updated_at": now_iso}
+        return gov
+    if action == "snooze_thread":
+        d = max(1, min(30, int(days)))
+        until_dt = _instant(now_iso, "now") + timedelta(days=d)
+        states[tid] = {"state": "snoozed", "until": until_dt.replace(microsecond=0).isoformat(), "updated_at": now_iso}
+        return gov
+    raise ValueError("不支持的线头操作")
 
 
 def _ms(iso: object) -> int | None:
@@ -533,27 +579,52 @@ def _shared_bigrams(a: str, b: str) -> int:
     return len(ga & gb)
 
 
-def detect_dropped_threads(
+def _is_thread_suppressed(thread_id: str, gov: dict[str, Any], now_ms: int) -> bool:
+    rec = (gov.get("thread_states") or {}).get(thread_id)
+    if not isinstance(rec, dict):
+        return False
+    st = rec.get("state")
+    if st == "ignored":
+        return True
+    if st == "snoozed":
+        until_ms = _ms(rec.get("until"))
+        return until_ms is not None and now_ms < until_ms
+    return False
+
+
+def collect_dropped_threads(
     snapshot: dict[str, Any] | None,
     xieyi: dict[str, Any] | None,
     inbox: list[dict[str, Any]] | None,
     now_ms: int,
-) -> list[dict[str, Any]]:
-    """Scan strictly in-app data for unfinished / forgotten loose threads."""
+    *,
+    governance: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Collect this week's loose threads and cross-week carryover items without dropping dormant ages."""
     zone = get_zone()
     bj_now = datetime.fromtimestamp(now_ms / 1000, tz=zone)
     today_ymd = bj_now.date().isoformat()
     week_start_date = bj_now.date() - timedelta(days=bj_now.isoweekday() - 1)
     week_start_ymd = week_start_date.isoformat()
+    prev_week_start_ymd = (week_start_date - timedelta(days=7)).isoformat()
     week_start_ms = int(datetime.combine(week_start_date, datetime.min.time(), tzinfo=zone).timestamp() * 1000)
+
+    gov = normalize_governance(governance)
     snap = snapshot if isinstance(snapshot, dict) else {}
     xy = xieyi if isinstance(xieyi, dict) else {}
     slots = xy.get("slots") if isinstance(xy.get("slots"), dict) else {}
     active_goals = [str(g.get("title") or "") for g in (xy.get("goals") or []) if isinstance(g, dict) and not g.get("done")]
 
-    threads: list[dict[str, Any]] = []
+    this_week: list[dict[str, Any]] = []
+    carryover: list[dict[str, Any]] = []
 
-    # 1. Unread caught opportunities whose deadline is inside 48 hours
+    def _emit(item: dict[str, Any], bucket: str) -> None:
+        if _is_thread_suppressed(item["id"], gov, now_ms):
+            return
+        item["bucket"] = bucket
+        (this_week if bucket == "this_week" else carryover).append(item)
+
+    # 1. Unread caught opportunities whose deadline is inside 48h rolling window (always surfaced in this_week)
     for item in inbox or []:
         if not isinstance(item, dict) or item.get("kind") != "opportunity" or item.get("status") != "unread":
             continue
@@ -561,37 +632,44 @@ def detect_dropped_threads(
         dl_ms = _ms(dl_iso)
         if dl_ms is not None and now_ms <= dl_ms <= now_ms + 48 * 3600_000:
             hours_left = max(1, round((dl_ms - now_ms) / 3600_000))
-            threads.append({
+            _emit({
                 "id": f"dt-catch-{item.get('id')}",
                 "kind": "urgent_catch",
                 "ref_id": str(item.get("id")),
                 "title": _clean_str(item.get("title"), 80),
                 "reason": f"待收里的机会还有约 {hours_left} 小时截止，尚未收进砚池",
                 "urgency": 90,
+                "age_days": 0,
+                "created_at": item.get("created_at"),
                 "actions": [{"act": "catch_in", "label": "收进砚池"}, {"act": "dismiss_catch", "label": "不必理会"}],
-            })
+            }, "this_week")
 
-    # 2. Stale undone 手札 notes within the current Monday-Sunday week before today
+    # 2. Stale undone 手札 notes: current week -> this_week; previous week -> carryover
     for note in xy.get("notes") or []:
-        if not isinstance(note, dict) or note.get("done") or note.get("promotedTaskId"):
+        if not isinstance(note, dict) or note.get("done") or note.get("promotedTaskId") or note.get("dismissed"):
             continue
         ndate = str(note.get("date") or "")
-        if week_start_ymd <= ndate < today_ymd:
-            threads.append({
+        if prev_week_start_ymd <= ndate < today_ymd:
+            bucket = "this_week" if ndate >= week_start_ymd else "carryover"
+            note_day = datetime.fromisoformat(f"{ndate}T00:00:00+08:00")
+            age_days = max(1, int((bj_now.date() - note_day.date()).days))
+            _emit({
                 "id": f"dt-note-{note.get('id')}",
                 "kind": "stale_handnote",
                 "ref_id": str(note.get("id")),
                 "title": _clean_str(note.get("title"), 80),
                 "reason": f"手札 {ndate} 记下后尚未勾选，也未顺延",
-                "urgency": 75,
+                "urgency": 75 if bucket == "this_week" else 68,
+                "age_days": age_days,
+                "created_at": None,
                 "actions": [
                     {"act": "defer_tomorrow", "label": "顺延明天"},
                     {"act": "complete_note", "label": "已做完"},
                     {"act": "drop_note", "label": "不了了之"},
                 ],
-            })
+            }, bucket)
 
-    # 2b. Unified personal/slotted active tasks dated 1..7 days ago
+    # 2b. Unified personal/slotted active tasks dated in this week or previous week before today
     for task in snap.get("tasks") or []:
         if not isinstance(task, dict) or task.get("status") != "active":
             continue
@@ -604,23 +682,28 @@ def detect_dropped_threads(
         iso_ms = _ms(iso)
         if iso_ms is None:
             continue
-        ndate = datetime.fromtimestamp(iso_ms / 1000, tz=zone).date().isoformat()
-        if week_start_ymd <= ndate < today_ymd:
-            threads.append({
+        ndate_d = datetime.fromtimestamp(iso_ms / 1000, tz=zone).date()
+        ndate = ndate_d.isoformat()
+        if prev_week_start_ymd <= ndate < today_ymd:
+            bucket = "this_week" if ndate >= week_start_ymd else "carryover"
+            age_days = max(1, int((bj_now.date() - ndate_d).days))
+            _emit({
                 "id": f"dt-task-{tid}",
                 "kind": "stale_handnote",
                 "ref_id": tid,
                 "title": _clean_str(task.get("title"), 80),
                 "reason": f"手札 {ndate} 记下后尚未勾选，也未顺延",
-                "urgency": 75,
+                "urgency": 75 if bucket == "this_week" else 68,
+                "age_days": age_days,
+                "created_at": task.get("created_at") or task.get("first_seen_at"),
                 "actions": [
                     {"act": "defer_tomorrow", "label": "顺延明天"},
                     {"act": "complete_note", "label": "已做完"},
                     {"act": "drop_note", "label": "不了了之"},
                 ],
-            })
+            }, bucket)
 
-    # 3. Active tasks missing deadline_at (excluding rough handnotes / slotted light tasks) older than 2 days
+    # 3. Active tasks missing deadline_at older than 48h since created_at (or legacy first_seen_at)
     for task in snap.get("tasks") or []:
         if not isinstance(task, dict) or task.get("status") != "active" or task.get("deadline_at"):
             continue
@@ -629,39 +712,86 @@ def detect_dropped_threads(
         is_personal = any(isinstance(n, str) and "个人" in n for n in notes)
         if is_personal or tid in slots:
             continue
-        created_ms = _ms(task.get("created_at"))
-        if created_ms is not None and created_ms >= week_start_ms and (now_ms - created_ms) >= 2 * _DAY_MS:
-            days_old = max(2, int((now_ms - created_ms) // _DAY_MS))
-            threads.append({
+        anchor_iso = task.get("created_at") or task.get("first_seen_at")
+        anchor_ms = _ms(anchor_iso)
+        if anchor_ms is not None and (now_ms - anchor_ms) >= 2 * _DAY_MS:
+            days_old = max(2, int((now_ms - anchor_ms) // _DAY_MS))
+            bucket = "this_week" if anchor_ms >= week_start_ms else "carryover"
+            _emit({
                 "id": f"dt-meta-{tid}",
                 "kind": "pending_meta",
                 "ref_id": tid,
                 "title": _clean_str(task.get("title"), 80),
                 "reason": f"已在「待书」搁置 {days_old} 天，仍缺截止时间",
-                "urgency": 60,
+                "urgency": 60 if bucket == "this_week" else 56,
+                "age_days": days_old,
+                "created_at": anchor_iso,
                 "actions": [{"act": "open_item", "label": "去笔墨补全"}],
-            })
+            }, bucket)
 
-    # 4. Dormant 草堂拾遗 wishes >= 5 days (or >= 1 day if aligned with active goals) within current week
+    # 4. Dormant 草堂拾遗 wishes: continuous cross-week age, bucketed by creation week
     for wish in xy.get("wishes") or []:
         if not isinstance(wish, dict) or wish.get("status") != "open":
             continue
-        created_ms = int(wish.get("createdAt") or now_ms)
-        if created_ms < week_start_ms:
+        if wish.get("dismissedAt"):
             continue
-        age_days = max(0, (now_ms - created_ms) / _DAY_MS)
+        snoozed_until = wish.get("snoozedUntil")
+        if isinstance(snoozed_until, (int, float)) and now_ms < int(snoozed_until):
+            continue
+        raw_created = wish.get("createdAt")
+        if raw_created is None:
+            continue
+        created_ms = int(raw_created)
+        age_days = max(0.0, (now_ms - created_ms) / _DAY_MS)
         goal_hit = next((g for g in active_goals if _shared_bigrams(wish.get("title", ""), g) >= 2), "")
-        if age_days >= 5 or (goal_hit and age_days >= 1):
-            reason = f"与青云之志「{goal_hit[:18]}」相关，已放 {max(1, int(age_days))} 天" if goal_hit else f"在「草堂拾遗」放了 {int(age_days)} 天，尚未安排"
-            threads.append({
+        if age_days >= 5.0 or (goal_hit and age_days >= 1.0):
+            days_int = max(1, int(age_days))
+            bucket = "this_week" if created_ms >= week_start_ms else "carryover"
+            reason = f"与青云之志「{goal_hit[:18]}」相关，已放 {days_int} 天" if goal_hit else f"在「草堂拾遗」放了 {days_int} 天，尚未安排"
+            created_iso = datetime.fromtimestamp(created_ms / 1000, tz=zone).replace(microsecond=0).isoformat()
+            _emit({
                 "id": f"dt-wish-{wish.get('id')}",
                 "kind": "dormant_wish",
                 "ref_id": str(wish.get("id")),
                 "title": _clean_str(wish.get("title"), 80),
                 "reason": reason,
                 "urgency": 55 if goal_hit else 40,
-                "actions": [{"act": "schedule_wish", "label": "明天开始做"}, {"act": "done_wish", "label": "了却"}],
-            })
+                "age_days": days_int,
+                "created_at": created_iso,
+                "actions": [
+                    {"act": "schedule_wish", "label": "明天开始做"},
+                    {"act": "done_wish", "label": "了却"},
+                    {"act": "ignore_thread", "label": "不再提示"},
+                ],
+            }, bucket)
 
-    threads.sort(key=lambda t: t["urgency"], reverse=True)
-    return threads[:12]
+    this_week.sort(key=lambda t: (t["urgency"], t.get("age_days", 0)), reverse=True)
+    carryover.sort(key=lambda t: (t["urgency"], t.get("age_days", 0)), reverse=True)
+    this_week = this_week[:12]
+    carryover = carryover[:12]
+    return {
+        "week_start": week_start_ymd,
+        "this_week": this_week,
+        "carryover": carryover,
+        "summary": {
+            "week_start": week_start_ymd,
+            "this_week_count": len(this_week),
+            "carryover_count": len(carryover),
+        },
+    }
+
+
+def detect_dropped_threads(
+    snapshot: dict[str, Any] | None,
+    xieyi: dict[str, Any] | None,
+    inbox: list[dict[str, Any]] | None,
+    now_ms: int,
+    *,
+    governance: dict[str, Any] | None = None,
+    include_carryover: bool = False,
+) -> list[dict[str, Any]]:
+    """Scan strictly in-app data for unfinished / forgotten loose threads."""
+    collected = collect_dropped_threads(snapshot, xieyi, inbox, now_ms, governance=governance)
+    if include_carryover:
+        return [*collected["this_week"], *collected["carryover"]]
+    return collected["this_week"]

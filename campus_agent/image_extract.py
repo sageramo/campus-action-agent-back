@@ -203,6 +203,7 @@ def extract_notice_image(payload: object) -> dict[str, Any]:
                 "source_id": None,
                 "evidence": [],
                 "notes": list(dict.fromkeys(notes))[:100],
+                "created_at": datetime.now(zone).replace(microsecond=0).isoformat(),
             }
             preliminary.append(("event", item, quote))
         else:
@@ -239,6 +240,7 @@ def extract_notice_image(payload: object) -> dict[str, Any]:
                 "source_id": None,
                 "evidence": [],
                 "notes": list(dict.fromkeys(notes))[:100],
+                "created_at": datetime.now(zone).replace(microsecond=0).isoformat(),
             }
             preliminary.append(("task", item, quote))
 

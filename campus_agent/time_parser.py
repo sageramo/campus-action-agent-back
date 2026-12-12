@@ -1,9 +1,11 @@
 """Conservative time candidates, retaining precision, evidence and uncertainty."""
 from __future__ import annotations
 
+import calendar
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
+from typing import Any
 
 from .time_utils import DEFAULT_TIMEZONE, get_zone, reference_day
 
@@ -27,13 +29,25 @@ class CandidateTime:
 
 
 DATE_RE = re.compile(
-    r"(?<!\d)(?:(?P<iy>\d{4})(?P<sep>[./-])(?P<im>\d{1,2})(?P=sep)(?P<id>\d{1,2})(?!\d)"
-    r"|(?:(?P<year>\d{4})年\s*|(?P<year_word>今年|明年|去年))?(?P<month>\d{1,2})\s*月\s*(?P<day>\d{1,2})\s*[日号]?"
-    r"|(?P<sm>\d{1,2})[./](?P<sd>\d{1,2})(?![\d./])"
-    r"|(?P<relative>大后天|后天|明天|今天|今日|昨天)"
+    r"(?:(?<!\d)(?P<iy>\d{4})(?P<sep>[./-])(?P<im>\d{1,2})(?P=sep)(?P<id>\d{1,2})(?!\d)"
+    r"|(?:(?<!\d)(?P<year>\d{4})年\s*|(?P<year_word>今年|明年|去年)|(?<!\d))(?P<month>\d{1,2})\s*月\s*(?P<day>\d{1,2})\s*[日号]?"
+    r"|(?<!\d)(?P<sm>\d{1,2})[./](?P<sd>\d{1,2})(?![\d./])"
+    r"|(?P<relative>大后天|后天|明晚|明早|明天|今晚|今早|今天|今日|昨晚|昨早|昨天)"
+    r"|(?P<weekend>(?:(?:本|这|下)个?)?周末)"
+    r"|(?P<month_end>(?:(?:本|这|下)个?)?月底)"
     r"|(?<!下)(?P<week>(?:本|这|下)个?(?:周|星期|礼拜))(?P<weekday>[一二三四五六日天])"
     r"|(?<![\d年月./-])(?P<bare_day>0?[1-9]|[12]\d|3[01])\s*[日号](?!楼|室|馆|门|线|房|公寓|宿舍|\d+(?:室|楼|号|报告厅|教室|房|幢)))"
 )
+RELATIVE_DAY_OFFSETS: dict[str, int] = {
+    "今天": 0, "今日": 0, "今晚": 0, "今早": 0,
+    "明天": 1, "明晚": 1, "明早": 1,
+    "后天": 2, "大后天": 3,
+    "昨天": -1, "昨晚": -1, "昨早": -1,
+}
+RELATIVE_IMPLIED_PERIOD: dict[str, str] = {
+    "今晚": "晚上", "明晚": "晚上", "昨晚": "晚上",
+    "今早": "早上", "明早": "早上", "昨早": "早上",
+}
 WEEKDAY_ANNOTATION_RE = re.compile(
     r"(?:\s*[（(]\s*(?:周|星期)(?P<weekday>[一二三四五六日天])\s*[）)]"
     r"|\s+(?:周|星期)(?P<bare_weekday>[一二三四五六日天])(?=$|[\s，,。；;！？!?\d]))"
@@ -191,10 +205,20 @@ def dated_value(day: date | None, clock: tuple[int, int, int]) -> str:
     return dt.isoformat(sep=" ", timespec="seconds" if second else "minutes")
 
 
+def _month_end_day(ref: date, expr: str) -> date:
+    y, m = ref.year, ref.month
+    if "下" in expr:
+        m += 1
+        if m == 13:
+            y, m = y + 1, 1
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
 def extract_time_candidates(
     text: str, default_year: int | None = None, limit: int = 30, *,
     reference_date: str | None = None, timezone: str = DEFAULT_TIMEZONE,
     warnings: list[str] | None = None,
+    unresolved_out: list[dict[str, Any]] | None = None,
 ) -> list[CandidateTime]:
     zone = get_zone(timezone)
     ref = reference_day(reference_date, timezone)
@@ -207,7 +231,7 @@ def extract_time_candidates(
         warnings.append(recurring_note)
     annotations = [annotation.span() for day_match in DATE_RE.finditer(text)
                    if (annotation := WEEKDAY_ANNOTATION_RE.match(text, day_match.end()))]
-    unsupported = re.finditer(r"(?<![本这下])周[一二三四五六日天]|下下周|下个月|月底|近日|稍后", text)
+    unsupported = re.finditer(r"(?<![本这下])周(?![一二三四五六日天]|末)[一二三四五六日天]?|(?<![本这下])周[一二三四五六日天]|下下周|下个月|近日|稍后", text)
     if any(not any(start <= match.start() < end for start, end in annotations) for match in unsupported):
         warnings.append("存在尚不支持或含歧义的相对时间表达，请改为明确日期。")
 
@@ -215,6 +239,7 @@ def extract_time_candidates(
         clause = clause_match.group()
         base = clause_match.start()
         dates = list(DATE_RE.finditer(clause))
+        date_spans = [m.span() for m in dates]
         used_clocks: set[tuple[int, int]] = set()
         clause_candidates: list[CandidateTime] = []
         absorbed_start: int | None = None
@@ -244,12 +269,21 @@ def extract_time_candidates(
             absorbed_start = None
             absorbed_weekday = None
             note: list[str] = []
+            implied_period = RELATIVE_IMPLIED_PERIOD.get(match["relative"] or "")
+            weekend_sat: date | None = None
             try:
-                if match["relative"] or match["week"]:
+                if match["relative"] or match["week"] or match["weekend"] or match["month_end"]:
                     if ref is None:
                         raise ValueError("相对日期缺少 reference_date；需指定原通知发布日或用户确认的参照日")
                     if match["relative"]:
-                        day = ref + timedelta(days={"今天": 0, "今日": 0, "明天": 1, "后天": 2, "大后天": 3, "昨天": -1}[match["relative"]])
+                        day = ref + timedelta(days=RELATIVE_DAY_OFFSETS[match["relative"]])
+                    elif match["weekend"]:
+                        offset = 7 if "下" in match["weekend"] else 0
+                        weekend_sat = ref - timedelta(days=ref.weekday()) + timedelta(days=5 + offset)
+                        day = weekend_sat + timedelta(days=1)
+                        note.append("原文写「周末」，未指明周六或周日，已保留周末范围供核对。")
+                    elif match["month_end"]:
+                        day = _month_end_day(ref, match["month_end"])
                     else:
                         offset = "一二三四五六日".index(match["weekday"].replace("天", "日"))
                         day = ref - timedelta(days=ref.weekday()) + timedelta(days=offset + (7 if "下" in match["week"] else 0))
@@ -286,7 +320,34 @@ def extract_time_candidates(
             except (ValueError, OverflowError) as exc:
                 warnings.append(f"未采纳时间「{match.group()}」：{exc}")
                 boundary = dates[index + 1].start() if index + 1 < len(dates) else len(clause)
-                used_clocks.update(m.span() for m in CLOCK_RE.finditer(clause, match.end(), boundary))
+                trailing_clocks = list(CLOCK_RE.finditer(clause, match.end(), boundary))
+                used_clocks.update(m.span() for m in trailing_clocks)
+                if unresolved_out is not None and ref is None and (match["relative"] or match["week"] or match["weekend"] or match["month_end"] or match["bare_day"] or match["year_word"]):
+                    u_end = match.end()
+                    is_interval = False
+                    if trailing_clocks:
+                        first_clk = trailing_clocks[0]
+                        u_end = first_clk.end()
+                        sh_end = clock_shorthand_end(first_clk, implied_period)
+                        if sh_end is not None:
+                            is_interval = True
+                        elif len(trailing_clocks) > 1 and RANGE_RE.fullmatch(clause[first_clk.end():trailing_clocks[1].start()]):
+                            is_interval = True
+                            u_end = trailing_clocks[1].end()
+                    after_dl = DEADLINE_AFTER.match(clause, u_end)
+                    if after_dl and not is_interval:
+                        u_end = after_dl.end()
+                    u_label, _ = _infer_time_type_in_context(text, clause, base, span_start, u_end)
+                    unresolved_out.append({
+                        "source_start": base + span_start,
+                        "source_end": base + u_end,
+                        "evidence": clause[span_start:u_end],
+                        "time_type": u_label,
+                        "is_interval": is_interval,
+                        "reason": "missing_reference_date",
+                        "raw_date": match.group(),
+                        "warning": str(exc),
+                    })
                 continue
 
             boundary = dates[index + 1].start() if index + 1 < len(dates) else len(clause)
@@ -298,19 +359,23 @@ def extract_time_candidates(
                     if close_paren:
                         date_end += close_paren.end()
                 label, confidence = _infer_time_type_in_context(text, clause, base, span_start, date_end)
-                clause_candidates.append(CandidateTime(label, day.isoformat(), clause[span_start:date_end], confidence, precision="date", timezone=timezone, warnings=note + ["只有日期，尚不能确认具体截止时刻或全天占用。"], source_start=base + span_start, source_end=base + date_end))
+                if weekend_sat is not None:
+                    clause_candidates.append(CandidateTime(label, weekend_sat.isoformat(), clause[span_start:date_end], confidence, end_value=day.isoformat(), precision="date", kind="date_range", timezone=timezone, warnings=note + ["只有日期，尚不能确认具体截止时刻或全天占用。"], source_start=base + span_start, source_end=base + date_end))
+                else:
+                    clause_candidates.append(CandidateTime(label, day.isoformat(), clause[span_start:date_end], confidence, precision="date", timezone=timezone, warnings=note + ["只有日期，尚不能确认具体截止时刻或全天占用。"], source_start=base + span_start, source_end=base + date_end))
             else:
                 cursor = 0
                 while cursor < len(clocks):
                     clock = clocks[cursor]
                     used_clocks.add(clock.span())
-                    shorthand_end = clock_shorthand_end(clock)
+                    shorthand_end = clock_shorthand_end(clock, implied_period)
                     end_clock = clocks[cursor + 1] if (shorthand_end is None and cursor + 1 < len(clocks)) else None
                     connector = RANGE_RE.fullmatch(clause[clock.end():end_clock.start()]) if end_clock else None
                     if connector:
                         used_clocks.add(end_clock.span())
                     try:
-                        value = dated_value(day, clock_value(clock))
+                        start_hms = clock_value(clock, implied_period)
+                        value = dated_value(day, start_hms)
                         end_value = None
                         end_pos = clock.end()
                         if shorthand_end is not None:
@@ -318,8 +383,13 @@ def extract_time_candidates(
                             if end_value <= value:
                                 raise ValueError("区间结束不晚于开始；跨午夜请写明次日或结束日期")
                         elif connector:
-                            end_day = day + timedelta(days=1 if connector["next"] or connector["next_after"] else 0)
-                            end_value = dated_value(end_day, clock_value(end_clock, clock["period"]))
+                            cross_midnight_early = (
+                                not (connector["next"] or connector["next_after"])
+                                and start_hms[0] >= 18
+                                and end_clock["period"] in {"凌晨", "早", "早上", "清晨"}
+                            )
+                            end_day = day + timedelta(days=1 if (connector["next"] or connector["next_after"] or cross_midnight_early) else 0)
+                            end_value = dated_value(end_day, clock_value(end_clock, clock["period"] or implied_period))
                             end_pos = end_clock.end()
                             if end_value <= value:
                                 raise ValueError("区间结束不晚于开始；跨午夜请写明次日或结束日期")
@@ -351,7 +421,11 @@ def extract_time_candidates(
             combined.append(item)
         candidates.extend(combined)
 
-        unanchored = [match for match in CLOCK_RE.finditer(clause) if match.span() not in used_clocks]
+        consumed_spans = [*used_clocks, *date_spans]
+        unanchored = [
+            match for match in CLOCK_RE.finditer(clause)
+            if not any(match.start() < ce and cs < match.end() for cs, ce in consumed_spans)
+        ]
         cursor = 0
         while cursor < len(unanchored):
             match = unanchored[cursor]

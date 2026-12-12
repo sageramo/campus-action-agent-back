@@ -4,10 +4,12 @@ import hmac
 import json
 import mimetypes
 import os
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from .academic_progress import AcademicValidationError, MAX_ACADEMIC_BODY_BYTES, evaluate_academic_progress
 from .agent_core import decompose_goal, generate_weekly_report, simulate_scenarios
 from .auth import (
     AuthError,
@@ -41,6 +43,7 @@ from .image_extract import extract_notice_image
 from .layers import calendar_snapshot
 from .layer_import import items_from_candidates, items_from_rules
 from .notice_diff import diff_notice
+from .observability import RequestTimer
 from .personal import with_personal
 from .proactive import (
     apply_governance_feedback,
@@ -138,17 +141,27 @@ def write_cors(handler: BaseHTTPRequestHandler) -> None:
     handler.send_header("Access-Control-Allow-Origin", "*")
     handler.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
     handler.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Sixu-Access, X-Sixu-Cron-Secret")
+    handler.send_header("Access-Control-Expose-Headers", "X-Request-Id, X-Server-Version, Server-Timing")
     handler.send_header("Access-Control-Max-Age", "86400")
 
 
-def json_response(handler: BaseHTTPRequestHandler, data: object, status: int = 200) -> None:
+def json_response(handler: BaseHTTPRequestHandler, data: object, status: int = 200, *, timer: RequestTimer | None = None) -> None:
     body = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-    handler.send_response(status)
-    write_cors(handler)
-    handler.send_header("Content-Type", "application/json; charset=utf-8")
-    handler.send_header("Content-Length", str(len(body)))
-    handler.end_headers()
-    handler.wfile.write(body)
+    try:
+        handler.send_response(status)
+        write_cors(handler)
+        if timer is not None:
+            handler.send_header("X-Request-Id", timer.req_id)
+            handler.send_header("X-Server-Version", __version__)
+            handler.send_header("Server-Timing", timer.server_timing_header())
+        else:
+            handler.send_header("X-Server-Version", __version__)
+        handler.send_header("Content-Type", "application/json; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
 
 
 class CampusAgentHandler(BaseHTTPRequestHandler):
@@ -166,6 +179,7 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)
+        timer = RequestTimer(method="GET", path=path, version=__version__)
         if path in {"/", ""}:
             return json_response(
                 self,
@@ -173,11 +187,12 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "name": "司序·知所先后 API",
                     "message": "Backend is running. /api/v2/extract is a separately configured local model service.",
-                    "endpoints": ["/api/health", "/api/summary", "/api/multitime", "/api/conflict-cases", "/api/parse", "/api/conflicts", "/api/v2/calculate", "/api/v2/extract", "/api/v2/plan", "/api/v3/calendar", "/api/v3/extract", "/api/v3/timetable", "/api/v3/estimate-end", "/api/v3/advise", "/api/v3/chat", "/api/v3/solve", "/api/v3/notice-diff", "/api/v3/calibrate-capacity", "/api/v3/group/export-mask", "/api/v3/group/coordinate", "/api/v3/replan/parse-state", "/api/v3/replan/preview", "/api/v3/replan/confirm", "/api/v3/starter", "/api/v3/capacity/plan"],
+                    "endpoints": ["/api/health", "/api/summary", "/api/multitime", "/api/conflict-cases", "/api/parse", "/api/conflicts", "/api/v2/calculate", "/api/v2/extract", "/api/v2/plan", "/api/v3/calendar", "/api/v3/extract", "/api/v3/timetable", "/api/v3/estimate-end", "/api/v3/advise", "/api/v3/chat", "/api/v3/solve", "/api/v3/notice-diff", "/api/v3/calibrate-capacity", "/api/v3/group/export-mask", "/api/v3/group/coordinate", "/api/v3/replan/parse-state", "/api/v3/replan/preview", "/api/v3/replan/confirm", "/api/v3/starter", "/api/v3/capacity/plan", "/api/v3/academic/progress"],
                 },
+                timer=timer,
             )
         if path == "/api/health":
-            return json_response(self, {"ok": True, "name": "司序·知所先后 API", "version": __version__, "capabilities": ["notice_candidates", "snapshot_v2", "model_notice_candidates_v1", "partial_fixed_start_v1", "bounded_planning_v1", "source_condition_guards_v1", "reminder_consolidation_v1", "date_reminder_folding_v1", "pending_event_supplement_v1", "attendance_requirement_folding_v1", "time_layers_v3", "timetable_v3", "timetable_image_v3", "appointments_v3", "conflict_strategies_v1", "end_estimate_v1", "public_model_access_v1", "strategy_advice_v1", "personal_reminders_v1", "agenda_chat_v1", "agenda_time_validation_v1", "exact_solver_v1", "notice_diff_v1", "capacity_calibration_v1", "privacy_group_coord_v1", "separate_clock_now_v1", "focus_cognitive_scheduling_v1", "replan_loop_v1", "starter_material_v1", "capacity_plan_v1", "agenda_chat_tools_v1", "agenda_chat_proposals_v1", "notice_image_v1", "auth_accounts_v1", "cloud_sync_v1", "agent_memory_v1", "goal_decompose_v1", "scenario_simulate_v1", "proactive_sensing_v1", "cron_scheduler_v1", "weekly_report_v1", "calendar_feed_v1", "push_reach_v1", "quiet_path_v1", "legible_filter_audit_v1", "graduated_trust_v1", "dropped_threads_v1", "password_change_v1", "web_push_v1"], "model_extraction": extraction_service_status(), "timetable_model": deepseek_status(), "model_access": PUBLIC_MODEL_GATE.status(), "storage": storage_status()})
+            return json_response(self, {"ok": True, "name": "司序·知所先后 API", "version": __version__, "capabilities": ["notice_candidates", "snapshot_v2", "model_notice_candidates_v1", "partial_fixed_start_v1", "bounded_planning_v1", "source_condition_guards_v1", "reminder_consolidation_v1", "date_reminder_folding_v1", "pending_event_supplement_v1", "attendance_requirement_folding_v1", "time_layers_v3", "timetable_v3", "timetable_image_v3", "appointments_v3", "conflict_strategies_v1", "end_estimate_v1", "public_model_access_v1", "strategy_advice_v1", "personal_reminders_v1", "agenda_chat_v1", "agenda_time_validation_v1", "exact_solver_v1", "notice_diff_v1", "capacity_calibration_v1", "privacy_group_coord_v1", "separate_clock_now_v1", "focus_cognitive_scheduling_v1", "replan_loop_v1", "starter_material_v1", "capacity_plan_v1", "agenda_chat_tools_v1", "agenda_chat_proposals_v1", "notice_image_v1", "auth_accounts_v1", "cloud_sync_v1", "agent_memory_v1", "goal_decompose_v1", "scenario_simulate_v1", "proactive_sensing_v1", "cron_scheduler_v1", "weekly_report_v1", "calendar_feed_v1", "push_reach_v1", "quiet_path_v1", "legible_filter_audit_v1", "graduated_trust_v1", "dropped_threads_v1", "password_change_v1", "web_push_v1", "task_created_at_v1", "weekly_threads_v2", "multi_clause_personal_v1", "request_timing_v1", "academic_progress_v1"], "model_extraction": extraction_service_status(), "timetable_model": deepseek_status(), "model_access": PUBLIC_MODEL_GATE.status(), "storage": storage_status()}, timer=timer)
         if path.startswith("/api/v3/calendar/feed/") and path.endswith(".ics"):
             # 系统日历订阅：日历 App 带不了 Authorization 头，所以口令在地址里（HMAC 签名，可在设置里作废换新）。
             text = feed_for_token(path[len("/api/v3/calendar/feed/"):-len(".ics")])
@@ -200,21 +215,27 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                 return json_response(self, {"error": str(exc), "code": exc.code, **exc.details}, exc.status)
         if path in {"/api/v3/auth/me", "/api/v3/workspace", "/api/v3/agent/profile", "/api/v3/agent/subscriptions", "/api/v3/agent/inbox", "/api/v3/agent/governance"}:
             try:
+                t_handler = time.perf_counter()
                 user = require_user(self.headers.get("Authorization"))
                 if path == "/api/v3/auth/me":
-                    return json_response(self, get_me(user))
-                if path == "/api/v3/workspace":
-                    return json_response(self, get_workspace(user))
-                if path == "/api/v3/agent/profile":
+                    res = get_me(user)
+                elif path == "/api/v3/workspace":
+                    res = get_workspace(user)
+                elif path == "/api/v3/agent/profile":
                     prof, fb, updated_at = load_user_profile_bundle(user["id"])
-                    return json_response(self, {"profile": prof, "feedback": fb, "updated_at": updated_at})
-                if path == "/api/v3/agent/subscriptions":
-                    return json_response(self, {"subscriptions": list_subscriptions(user)})
-                if path == "/api/v3/agent/governance":
-                    return json_response(self, get_governance_overview(user, now_iso=query.get("now", [None])[0]))
-                return json_response(self, {"items": list_inbox(user)})
+                    res = {"profile": prof, "feedback": fb, "updated_at": updated_at}
+                elif path == "/api/v3/agent/subscriptions":
+                    res = {"subscriptions": list_subscriptions(user)}
+                elif path == "/api/v3/agent/governance":
+                    res = get_governance_overview(user, now_iso=query.get("now", [None])[0])
+                else:
+                    res = {"items": list_inbox(user)}
+                timer.mark("handler", t_handler)
+                timer.emit_log(status=200)
+                return json_response(self, res, timer=timer)
             except AuthError as exc:
-                return json_response(self, {"error": str(exc), "code": exc.code, **exc.details}, exc.status)
+                timer.emit_log(status=exc.status, error_code=exc.code)
+                return json_response(self, {"error": str(exc), "code": exc.code, "request_id": timer.req_id, **exc.details}, exc.status, timer=timer)
         if path == "/api/summary":
             return json_response(self, dataset_summary(DATA_DIR))
         if path == "/api/multitime":
@@ -264,30 +285,45 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
+        timer = RequestTimer(method="POST", path=parsed.path, version=__version__)
         resolve_item_id: str | None = None
         if parsed.path.startswith("/api/v3/agent/inbox/") and parsed.path.endswith("/resolve"):
             inner = parsed.path[len("/api/v3/agent/inbox/"):-len("/resolve")].strip("/")
             if inner and "/" not in inner:
                 resolve_item_id = inner
         core_routes = {"/api/parse", "/api/conflicts", "/api/v2/calculate", "/api/v2/extract", "/api/v2/plan", "/api/v3/calendar", "/api/v3/extract", "/api/v3/timetable", "/api/v3/estimate-end", "/api/v3/advise", "/api/v3/chat", "/api/v3/solve", "/api/v3/notice-diff", "/api/v3/calibrate-capacity", "/api/v3/group/export-mask", "/api/v3/group/coordinate", "/api/v3/replan/parse-state", "/api/v3/replan/preview", "/api/v3/replan/confirm", "/api/v3/starter", "/api/v3/capacity/plan"}
-        cloud_routes = {"/api/v3/reach/settings", "/api/v3/reach/test", "/api/v3/reach/web-push/subscribe", "/api/v3/reach/web-push/unsubscribe", "/api/v3/auth/register", "/api/v3/auth/login", "/api/v3/auth/logout", "/api/v3/auth/change-password", "/api/v3/workspace/sync", "/api/v3/agent/profile", "/api/v3/agent/decompose-goal", "/api/v3/agent/simulate", "/api/v3/agent/weekly-report", "/api/v3/agent/subscriptions", "/api/v3/agent/run-now", "/api/v3/cron/tick", "/api/v3/agent/governance/feedback", "/api/v3/agent/governance/trust"}
+        cloud_routes = {"/api/v3/reach/settings", "/api/v3/reach/test", "/api/v3/reach/web-push/subscribe", "/api/v3/reach/web-push/unsubscribe", "/api/v3/auth/register", "/api/v3/auth/login", "/api/v3/auth/logout", "/api/v3/auth/change-password", "/api/v3/workspace/sync", "/api/v3/academic/progress", "/api/v3/agent/profile", "/api/v3/agent/decompose-goal", "/api/v3/agent/simulate", "/api/v3/agent/weekly-report", "/api/v3/agent/subscriptions", "/api/v3/agent/run-now", "/api/v3/cron/tick", "/api/v3/agent/governance/feedback", "/api/v3/agent/governance/trust"}
         if parsed.path not in core_routes and parsed.path not in cloud_routes and resolve_item_id is None:
-            return json_response(self, {"error": "unknown endpoint"}, 404)
+            timer.emit_log(status=404, error_code="unknown_endpoint")
+            return json_response(self, {"error": "unknown endpoint", "code": "unknown_endpoint", "request_id": timer.req_id}, 404, timer=timer)
         budget_acquired = False
+        req_mode: str | None = None
         try:
+            t_read = time.perf_counter()
             length = int(self.headers.get("Content-Length", "0"))
             if length < 0:
                 raise ValueError("Content-Length不得为负数")
             snapshot_request = parsed.path in {"/api/v2/calculate", "/api/v2/plan", "/api/v3/calendar", "/api/v3/solve", "/api/v3/notice-diff", "/api/v3/calibrate-capacity", "/api/v3/group/export-mask", "/api/v3/replan/parse-state", "/api/v3/replan/preview", "/api/v3/replan/confirm", "/api/v3/capacity/plan", "/api/v3/chat", "/api/v3/workspace/sync", "/api/v3/agent/decompose-goal", "/api/v3/agent/simulate", "/api/v3/agent/weekly-report"}
             # Timetable and notice/poster screenshots arrive as base64 and can exceed 1MiB.
-            limit = MAX_SNAPSHOT_BODY_BYTES if snapshot_request or parsed.path in {"/api/v3/timetable", "/api/v3/extract"} else MAX_BODY_BYTES
+            if parsed.path == "/api/v3/academic/progress":
+                limit = MAX_ACADEMIC_BODY_BYTES
+            else:
+                limit = MAX_SNAPSHOT_BODY_BYTES if snapshot_request or parsed.path in {"/api/v3/timetable", "/api/v3/extract"} else MAX_BODY_BYTES
             if length > limit:
-                message = "快照超过15,000,000字节，请导出并拆分清单后重试" if snapshot_request else "请求体过大，请缩小图片或分批处理" if parsed.path in {"/api/v3/timetable", "/api/v3/extract"} else "请求体超过1MiB，请分批处理"
-                return json_response(self, {"error": message}, 413)
+                if parsed.path == "/api/v3/academic/progress":
+                    message = "请求体超过256KiB，请精简学业记录后重试"
+                else:
+                    message = "快照超过15,000,000字节，请导出并拆分清单后重试" if snapshot_request else "请求体过大，请缩小图片或分批处理" if parsed.path in {"/api/v3/timetable", "/api/v3/extract"} else "请求体超过1MiB，请分批处理"
+                timer.mark("read", t_read)
+                timer.emit_log(status=413, error_code="payload_too_large")
+                return json_response(self, {"error": message, "code": "payload_too_large", "request_id": timer.req_id}, 413, timer=timer)
             raw = self.rfile.read(length).decode("utf-8") if length else "{}"
             def reject_constant(value: str) -> None:
                 raise ValueError(f"JSON不允许{value}")
             payload = json.loads(raw, parse_constant=reject_constant)
+            timer.mark("parse", t_read)
+            if isinstance(payload, dict) and isinstance(payload.get("mode"), str):
+                req_mode = payload.get("mode")
             model_request = (
                 parsed.path == "/api/v2/extract"
                 or (
@@ -321,6 +357,7 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                         PUBLIC_MODEL_GATE.refund(public_client)
                     return json_response(self, {"error": budget_error, "code": "model_request_limit"}, 429)
                 budget_acquired = True
+            t_handler = time.perf_counter()
             auth_header = self.headers.get("Authorization")
             if parsed.path == "/api/v3/auth/register":
                 result = register_user(payload)
@@ -332,6 +369,9 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                 result = change_password(auth_header, payload)
             elif parsed.path == "/api/v3/workspace/sync":
                 result = sync_workspace(require_user(auth_header), payload)
+            elif parsed.path == "/api/v3/academic/progress":
+                require_user(auth_header)
+                result = evaluate_academic_progress(payload)
             elif parsed.path == "/api/v3/agent/profile":
                 result = update_user_profile(require_user(auth_header), payload)
             elif parsed.path == "/api/v3/agent/governance/feedback":
@@ -388,18 +428,27 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                 result = process_post(parsed.path, chat_payload)
             else:
                 result = process_post(parsed.path, payload)
+            timer.mark("handler", t_handler)
         except AuthError as exc:
-            return json_response(self, {"error": str(exc), "code": exc.code, **exc.details}, exc.status)
+            timer.emit_log(status=exc.status, mode=req_mode, error_code=exc.code)
+            return json_response(self, {"error": str(exc), "code": exc.code, "request_id": timer.req_id, **exc.details}, exc.status, timer=timer)
         except ReplanConflictError as exc:
-            return json_response(self, {"error": str(exc), "code": exc.code, **exc.details}, exc.status)
+            timer.emit_log(status=exc.status, mode=req_mode, error_code=exc.code)
+            return json_response(self, {"error": str(exc), "code": exc.code, "request_id": timer.req_id, **exc.details}, exc.status, timer=timer)
         except ExtractionServiceError as exc:
-            return json_response(self, {"error": str(exc), "code": exc.code}, exc.status)
+            timer.emit_log(status=exc.status, mode=req_mode, error_code=exc.code)
+            return json_response(self, {"error": str(exc), "code": exc.code, "request_id": timer.req_id}, exc.status, timer=timer)
+        except AcademicValidationError as exc:
+            timer.emit_log(status=exc.status, mode=req_mode, error_code=exc.code)
+            return json_response(self, {"error": str(exc), "code": exc.code, "request_id": timer.req_id}, exc.status, timer=timer)
         except (ValueError, UnicodeError, RecursionError) as exc:
-            return json_response(self, {"error": str(exc)}, 400)
+            timer.emit_log(status=400, mode=req_mode, error_code="validation_error")
+            return json_response(self, {"error": str(exc).replace("reference_date", "原通知参照日"), "code": "validation_error", "request_id": timer.req_id}, 400, timer=timer)
         finally:
             if budget_acquired:
                 EXTRACTION_BUDGET.release()
-        return json_response(self, result)
+        timer.emit_log(status=200, mode=req_mode)
+        return json_response(self, result, timer=timer)
 
     def serve_static(self, path: str) -> None:
         file_path = (WEB_DIR / path.lstrip("/")).resolve()

@@ -413,6 +413,12 @@
             "appointment"
           ],
           "description": "temporary=点墨（外部安排的一次性事项）；appointment=落笔中的约定（自己约好的事）。省略时按temporary。"
+        },
+        "created_at": {
+          "$ref": "#/$defs/nullableTimestamp"
+        },
+        "updated_at": {
+          "$ref": "#/$defs/nullableTimestamp"
         }
       }
     },
@@ -521,6 +527,15 @@
         },
         "notes": {
           "$ref": "#/$defs/notes"
+        },
+        "created_at": {
+          "$ref": "#/$defs/nullableTimestamp"
+        },
+        "updated_at": {
+          "$ref": "#/$defs/nullableTimestamp"
+        },
+        "first_seen_at": {
+          "$ref": "#/$defs/nullableTimestamp"
         }
       }
     }

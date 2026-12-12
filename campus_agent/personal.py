@@ -8,6 +8,7 @@ Beijing time). Anything not stated stays null, as everywhere else.
 """
 from __future__ import annotations
 
+import calendar
 import re
 from math import ceil
 import uuid
@@ -78,11 +79,24 @@ WEEKDAYS = "一二三四五六日天"
 DATE = re.compile(
     r"(?P<rel>大后天|后天|明天|明早|明晚|今天|今日|今晚|今早)"
     r"|(?P<weekend>(?:(?:下|本|这)个?)?周末)"
+    r"|(?P<month_end>(?:(?:下|本|这)个?)?月底)"
     r"|(?P<next>(?:下|本|这)个?)?(?:周|星期|礼拜)(?P<wd>[一二三四五六日天])"
     r"|(?<!\d)(?P<iy>\d{4})-(?P<im>\d{1,2})-(?P<id>\d{1,2})(?!\d)"
     r"|(?:(?:(?P<y>\d{4})年\s*)?(?P<m>\d{1,2})月(?P<d>\d{1,2})[日号])"
     r"|(?<![\d./])(?P<sm>\d{1,2})[./](?P<sd>\d{1,2})(?![\d./])"
     r"|(?<![\d年月])(?P<dd>\d{1,2})[号日](?![\d楼室馆门线房])"
+)
+NEGATION_RE = re.compile(r"(?:不用|不需要|无需|无须|不必|不用再|不要再|免交|取消|作废|停办|不再举行|不再举办|不去了|不开了)")
+CONTRAST_RE = re.compile(r"(?:只需|仍需|仍要|只需要|还要|改交|改为)")
+VENUE_NOUN_RE = re.compile(
+    r"(?:图书馆|体育馆|游泳馆|博物馆|美术馆|天文馆|科技馆|文化馆|"
+    r"教学楼|实验楼|科研楼|办公楼|综合楼|主楼|东配楼|西配楼|北楼|南楼|号楼|"
+    r"礼堂|剧场|报告厅|音乐厅|体育场|操场|广场|草坪|宿舍|公寓|食堂|餐厅|咖啡厅|书店|医院|校医院|"
+    r"会议室|办公室|实验室|活动中心|学生活动中心|学活|服务中心|教务处|大厅|门口|教室|机房|阶梯|"
+    r"[一二三四五六七八九十\d]+教|[A-Za-z0-9]+座|[A-Za-z]?\d{3,4}室?)$"
+)
+INLINE_AT_VENUE_RE = re.compile(
+    r"^在\s*(?P<loc>[^，,。；;\n！？!?]{2,20}?)\s*(?P<verb>开(?:设|办|展|始)?|举行|举办|召开|开展|进行|参加|出席|集合|签到|自习|上课|排练|彩排|考试|面试|答辩|路演|看|打|练)(?P<rest>.*)$"
 )
 BEFORE = re.compile(
     r"\s*(?:(?:之|以)?前(?!端|台|往|进|期|几|提(?![交供出醒报]))|"
@@ -103,9 +117,9 @@ GOING = re.compile(
 )
 NOISE = re.compile(r"^(?:提醒我|帮我记(?:住|一下)?|记得|别忘了|待办|我(?:要|得|需要|想要?|打算|准备|计划)?|要|得|需要|打算|准备|计划|请|截止)+|[，,]?\s*(?:大概|大约|约|预计|用时)$")
 # A notice reads "11月20日19:00 学术讲座"; a note to oneself reads "明天下午3点去取快递" or "周五前交报告".
-NOTICEY = re.compile(r"【|】|通知|同学们|各位|各班|请于|请各|请在|报名方式|联系人")
+NOTICEY = re.compile(r"【|】|通知|同学们|各位|各班|请于|请各|请在|报名方式|联系人|@所有人|转发|另行通知")
 COLLOQUIAL = re.compile(
-    r"(?:我\s*)?(?:(?:(?:(?:下|本|这)个?)?周末)|(?:(?:(?:下|本|这)个?)?(?:周|星期|礼拜)[一二三四五六日天])|"
+    r"(?:我\s*)?(?:(?:(?:(?:下|本|这)个?)?周末)|(?:(?:(?:下|本|这)个?)?月底)|(?:(?:(?:下|本|这)个?)?(?:周|星期|礼拜)[一二三四五六日天])|"
     r"大后天|后天|明天|明早|明晚|今天|今日|今晚|今早)|"
     r"我\s*(?:\d{1,2}月\d{1,2}[日号]|\d{1,2}[./]\d{1,2}|\d{1,2}[号日])"
 )
@@ -135,6 +149,13 @@ def _day(match: re.Match[str], today: date) -> date:
         return today + timedelta(days=RELATIVE[match["rel"]])
     if match["weekend"]:
         return _weekend_range(match["weekend"], today)[1]
+    if match["month_end"]:
+        y, m = today.year, today.month
+        if "下" in match["month_end"]:
+            m += 1
+            if m == 13:
+                y, m = y + 1, 1
+        return date(y, m, calendar.monthrange(y, m)[1])
     if match["wd"]:
         target = WEEKDAYS.index(match["wd"]) if match["wd"] != "天" else 6
         delta = target - today.weekday()
@@ -170,7 +191,25 @@ def _minutes(match: re.Match[str]) -> int | None:
     return ceil(value) if 0 < value <= 20160 else None
 
 
-def _title(sentence: str, spans: list[tuple[int, int]]) -> str:
+def _extract_inline_location(raw_title: str) -> tuple[str, str | None]:
+    m = INLINE_AT_VENUE_RE.match(raw_title.strip())
+    if not m:
+        return raw_title, None
+    loc = m.group("loc").strip()
+    if not VENUE_NOUN_RE.search(loc):
+        return raw_title, None
+    verb = m.group("verb")
+    rest = m.group("rest").strip(" ，,：:")
+    if verb in {"举行", "举办", "召开", "开展"} and rest:
+        clean_title = rest
+    elif rest:
+        clean_title = f"{verb}{rest}"
+    else:
+        clean_title = f"{loc}{verb}" if verb == "集合" else verb
+    return clean_title[:200], loc
+
+
+def _title(sentence: str, spans: list[tuple[int, int]]) -> tuple[str, str | None]:
     pieces = []
     cursor = 0
     for start, end in sorted(spans):
@@ -178,10 +217,16 @@ def _title(sentence: str, spans: list[tuple[int, int]]) -> str:
             pieces.append(sentence[cursor:start])
         cursor = max(cursor, end)
     text = "".join([*pieces, sentence[cursor:]])
+    location: str | None = None
     for _ in range(4):
         text = NOISE.sub("", text.strip(" ，,、：:"))
-        text = re.sub(r"^(?:然后|接着|随后|今天|明天|后天|今晚|今早|明早|明晚|(?:(?:这|本|下)个?)?周|(?:(?:下|本|这)个?)?周末|清晨|早晨|早上|上午|中午|下午|傍晚|晚上|晚间|夜间|一整天|全天|整天|在|把)+", "", text).strip(" ，,、：:")
-    return text[:200]
+        if location is None:
+            text, found_loc = _extract_inline_location(text)
+            if found_loc:
+                location = found_loc
+                continue
+        text = re.sub(r"^(?:然后|接着|随后|今天|明天|后天|今晚|今早|明早|明晚|(?:(?:这|本|下)个?)?周|(?:(?:下|本|这)个?)?周末|(?:(?:下|本|这)个?)?月底|清晨|早晨|早上|上午|中午|下午|傍晚|晚上|晚间|夜间|一整天|全天|整天|在|把)+", "", text).strip(" ，,、：:")
+    return text[:200], location
 
 
 def _starts_timed_clause(clause: str) -> bool:
@@ -255,6 +300,8 @@ def personal_item(
         raise ValueError("固定课表或例会请在铺纸里添加。")
     if not explicit and inherited_day is None and (NOTICEY.search(sentence) or not lone or not COLLOQUIAL.match(sentence)):
         return None
+    if NEGATION_RE.search(sentence) and not CONTRAST_RE.search(sentence):
+        return None
     if not explicit and re.search(
         r"吗$|呢$|[？?]$|怎么办|能不能|要不要|有没有|可不可以|是否|有空|多少空|剩多少|"
         r"(?:有点儿?|有些|好|太)?(?:累|困|乏|疲惫)|开心|难过|下雨|下雪|"
@@ -315,7 +362,7 @@ def personal_item(
     before = bool(deadline_word or "截止" in sentence)
     if deadline_word:
         spans.append(deadline_word.span())
-    title = _title(sentence, spans)
+    title, inline_location = _title(sentence, spans)
     if not title:
         raise ValueError("请补上要记录的事项名称。")
     if RECURRING.search(sentence):
@@ -327,6 +374,8 @@ def personal_item(
         except (ValueError, KeyError):
             pass
     evidence = [{"field": "title", "origin": "source_text", "source_id": source_id, "quote": sentence[:3000]}]
+    if inline_location and inline_location in sentence:
+        evidence.append({"field": "location", "origin": "source_text", "source_id": source_id, "quote": inline_location})
     notes = [PERSONAL_NOTE]
     if durations and minutes is None:
         notes.append("预计用时有歧义或超出范围，请核对原文后补填。")
@@ -383,7 +432,13 @@ def personal_item(
                     raise ValueError("结束须晚于开始，跨午夜请写明次日")
             elif connector:
                 next_day = bool(connector["next"] or connector["next_after"])
-                end_day = _day(dates[1], today) if len(dates) == 2 else (day or today) + timedelta(days=next_day)
+                start_hms = clock_value(clocks[0], period)
+                cross_midnight_early = (
+                    not next_day
+                    and start_hms[0] >= 18
+                    and clocks[1]["period"] in {"凌晨", "早", "早上", "清晨"}
+                )
+                end_day = _day(dates[1], today) if len(dates) == 2 else (day or today) + timedelta(days=1 if (next_day or cross_midnight_early) else 0)
                 end = _at(end_day, clock_value(clocks[1], clocks[0]["period"] or period))
                 if end <= start:
                     raise ValueError("结束须晚于开始，跨午夜请写明次日")
@@ -393,10 +448,12 @@ def personal_item(
         day = start = end = None
         notes.append(f"时间待书，请核对原文。{error}")
 
+    created_iso = datetime.now(get_zone()).replace(microsecond=0).isoformat()
     if is_event:
         event = {"id": _id("e"), "kind": "appointment", "title": title,
                  "start_at": start.isoformat() if start else None, "end_at": end.isoformat() if end else None,
-                 "location": None, "status": "active", "source_id": source_id, "evidence": evidence, "notes": notes}
+                 "location": inline_location, "status": "active", "source_id": source_id, "evidence": evidence, "notes": notes,
+                 "created_at": created_iso}
         return "event", event
     deadline = end or start
     earliest = None
@@ -422,8 +479,8 @@ def personal_item(
     if deadline is None and len(notes) == 1:
         notes.append("没说哪天，先记作待书；可以在笔墨里选一天。")
     task = {"id": _id("t"), "title": title, "deadline_at": deadline.isoformat() if deadline else None, "estimate_minutes": minutes, "splittable": True,
-            "min_block_minutes": None, "earliest_start_at": earliest, "priority": None, "status": "active", "location": None,
-            "materials": [], "source_id": source_id, "evidence": evidence, "notes": notes}
+            "min_block_minutes": None, "earliest_start_at": earliest, "priority": None, "status": "active", "location": inline_location,
+            "materials": [], "source_id": source_id, "evidence": evidence, "notes": notes, "created_at": created_iso}
     return "task", task
 
 
@@ -443,18 +500,20 @@ def split_personal(text: str, reference_date: str | None, source_id: str) -> tup
     if tail:
         start = text.index(tail, cursor)
         spans.append((start, start + len(tail), tail))
+    is_formal_notice = bool(NOTICEY.search(text))
     lone = len(spans) == 1 and len(spans[0][2]) <= 80
+    allow_colloquial = lone or (not is_formal_notice and 1 <= len(spans) <= 8 and all(len(s) <= 100 for _, _, s in spans))
     kept: list[tuple[int, int, str, int]] = []
     for index, (start, end, sentence) in enumerate(spans):
         sub_clauses = _split_comma_clauses(sentence)
         if len(sub_clauses) > 1 and not NOTICEY.search(sentence):
-            first = personal_item(sub_clauses[0], today, source_id, lone)
+            first = personal_item(sub_clauses[0], today, source_id, allow_colloquial)
             if first is not None:
                 kind0, item0 = first
                 (events if kind0 == "event" else tasks).append(item0)
                 carried_day = _item_day(item0)
                 for sub in sub_clauses[1:]:
-                    sub_found = personal_item(sub, today, source_id, lone, inherited_day=carried_day)
+                    sub_found = personal_item(sub, today, source_id, allow_colloquial, inherited_day=carried_day)
                     if sub_found is not None:
                         sk, si = sub_found
                         (events if sk == "event" else tasks).append(si)
@@ -462,7 +521,7 @@ def split_personal(text: str, reference_date: str | None, source_id: str) -> tup
                     else:
                         kept.append((start, end, sub, index))
                 continue
-        found = personal_item(sentence, today, source_id, lone)
+        found = personal_item(sentence, today, source_id, allow_colloquial)
         if found is None:
             kept.append((start, end, sentence, index))
         elif found[0] == "event":
@@ -478,13 +537,25 @@ def split_personal(text: str, reference_date: str | None, source_id: str) -> tup
     return events, tasks, "".join(parts).strip()
 
 
+def _sanitize_user_warnings(warnings: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    for w in warnings:
+        msg = str(w or "").replace("reference_date", "原通知参照日")
+        if msg and msg not in cleaned:
+            cleaned.append(msg)
+    return cleaned
+
+
 def with_personal(text: str, reference_date: str | None, extract) -> dict[str, Any]:
     """Run the notice extractor only on what is not personal, and add the personal items to its result."""
     source = {"id": _id("s"), "kind": "pasted_notice", "text": text, "published_at": None}
     events, tasks, rest = split_personal(text, reference_date, source["id"])
-    if not events and not tasks:
-        return extract(text)
-    result = extract(rest) if rest else {"events": [], "tasks": [], "warnings": [], "mode": "rules"}
+    has_personal = bool(events or tasks)
+    is_notice = bool(NOTICEY.search(text))
+    if not has_personal:
+        result = extract(text)
+    else:
+        result = extract(rest) if rest else {"events": [], "tasks": [], "warnings": [], "mode": "rules"}
     for item in [*result["events"], *result["tasks"]]:
         item["source_id"] = source["id"]
         valid_evidence = []
@@ -494,11 +565,39 @@ def with_personal(text: str, reference_date: str | None, extract) -> dict[str, A
                 continue
             valid_evidence.append(quote)
         item["evidence"] = valid_evidence
-    result["warnings"] = list(result["warnings"]) + [
+    warnings = list(result.get("warnings") or []) + [
         f"「{item['title']}」{note}" for item in [*events, *tasks] for note in item["notes"]
         if note.startswith(("时间待书", "预计用时有歧义"))
     ]
+    pending_confirmations = list(result.get("pending_confirmations") or [])
+    if reference_date:
+        ref_ctx = {
+            "reference_date": reference_date,
+            "source": "explicit",
+            "input_style": "mixed" if (has_personal and rest) else ("notice" if (not has_personal and is_notice) else ("personal" if has_personal else "notice")),
+        }
+    elif pending_confirmations:
+        ref_ctx = {
+            "reference_date": None,
+            "source": "unresolved",
+            "input_style": "mixed" if has_personal else "notice",
+        }
+    elif has_personal:
+        ref_ctx = {
+            "reference_date": _today(None).isoformat(),
+            "source": "today_default",
+            "input_style": "mixed" if rest else "personal",
+        }
+    else:
+        ref_ctx = {
+            "reference_date": None,
+            "source": "unresolved" if any("原通知参照日" in w or "reference_date" in w for w in warnings) else "not_needed",
+            "input_style": "notice",
+        }
+    result["warnings"] = _sanitize_user_warnings(warnings)
     result["source"] = source
     result["events"] = [*result["events"], *events]
     result["tasks"] = [*result["tasks"], *tasks]
+    result["pending_confirmations"] = pending_confirmations
+    result["reference_context"] = ref_ctx
     return result

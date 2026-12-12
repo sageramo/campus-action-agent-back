@@ -177,7 +177,7 @@ class CapacityPlanTests(unittest.TestCase):
     def test_health_declares_131_capabilities(self) -> None:
         with urlopen(f"{self.base_url}/api/health", timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        self.assertEqual(data["version"], "1.31")
+        self.assertEqual(data["version"], "1.32")
         self.assertIn("capacity_plan_v1", data["capabilities"])
         self.assertIn("agenda_chat_tools_v1", data["capabilities"])
 

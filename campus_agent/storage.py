@@ -11,6 +11,7 @@ from pathlib import Path
 from queue import Empty, Full, LifoQueue
 import sqlite3
 import threading
+import time
 from typing import Any, Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,14 @@ def _pg_pool_max() -> int:
     return max(2, min(32, val))
 
 
+def _pg_idle_ttl() -> float:
+    try:
+        val = float(os.environ.get("SIXU_PG_IDLE_TTL", "240"))
+    except ValueError:
+        val = 240.0
+    return max(30.0, min(1800.0, val))
+
+
 def _get_pg_pool(target: str) -> tuple[threading.BoundedSemaphore, LifoQueue]:
     want_max = _pg_pool_max()
     with _PG_POOL_LOCK:
@@ -39,8 +48,9 @@ def _get_pg_pool(target: str) -> tuple[threading.BoundedSemaphore, LifoQueue]:
             if old_idle is not None:
                 while True:
                     try:
-                        conn = old_idle.get_nowait()
-                        conn.close()
+                        entry = old_idle.get_nowait()
+                        c = entry[0] if isinstance(entry, tuple) else entry
+                        c.close()
                     except Empty:
                         break
                     except Exception:
@@ -85,25 +95,40 @@ def _connect() -> Iterator[tuple[str, Any]]:
         except ImportError as exc:
             raise RuntimeError("使用 PostgreSQL DATABASE_URL 需要安装 psycopg[binary]") from exc
         sem, idle = _get_pg_pool(target)
+        ttl = _pg_idle_ttl()
         if not sem.acquire(timeout=15):
             raise RuntimeError("数据库连接繁忙，请稍后再试")
         conn = None
         try:
+            now_mono = time.monotonic()
             while True:
                 try:
-                    candidate = idle.get_nowait()
+                    entry = idle.get_nowait()
                 except Empty:
                     break
-                if getattr(candidate, "closed", False):
+                candidate, returned_at = entry if isinstance(entry, tuple) else (entry, now_mono)
+                if getattr(candidate, "closed", False) or (now_mono - returned_at) > ttl:
+                    try:
+                        candidate.close()
+                    except Exception:
+                        pass
                     continue
                 conn = candidate
                 break
             if conn is None:
-                conn = psycopg.connect(target, row_factory=dict_row, connect_timeout=10)
+                conn = psycopg.connect(
+                    target,
+                    row_factory=dict_row,
+                    connect_timeout=10,
+                    keepalives=1,
+                    keepalives_idle=60,
+                    keepalives_interval=15,
+                    keepalives_count=4,
+                )
             yield kind, conn
             conn.commit()
             try:
-                idle.put_nowait(conn)
+                idle.put_nowait((conn, time.monotonic()))
                 conn = None
             except Full:
                 pass

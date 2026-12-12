@@ -477,6 +477,7 @@ def _build_add_items_proposal(
                 "source_id": source["id"],
                 "evidence": evidence,
                 "notes": notes,
+                "created_at": datetime.now(zone).replace(microsecond=0).isoformat(),
             }
             new_events.append(ev)
             summary_items.append({
@@ -515,6 +516,7 @@ def _build_add_items_proposal(
                 "source_id": source["id"],
                 "evidence": evidence,
                 "notes": notes,
+                "created_at": datetime.now(zone).replace(microsecond=0).isoformat(),
             }
             new_tasks.append(tk)
             summary_items.append({

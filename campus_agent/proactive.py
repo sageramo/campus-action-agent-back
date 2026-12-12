@@ -21,6 +21,7 @@ from .agent_core import generate_weekly_report, normalize_profile, recompute_fee
 from .auth import get_workspace, load_user_profile_bundle
 from .extractor import parse_notice_text
 from .governance import (
+    collect_dropped_threads,
     compute_interruption_cost,
     detect_dropped_threads,
     evaluate_interruption_gate,
@@ -31,6 +32,7 @@ from .governance import (
     record_filtered_audit,
     record_gate_decision,
     record_trust_outcome,
+    set_thread_state,
     set_trust_level,
     trust_status,
     unmute_keyword,
@@ -676,17 +678,18 @@ def get_governance_overview(user: dict[str, Any], *, now_iso: str | None = None)
     snap = ws.get("snapshot") if isinstance(ws.get("snapshot"), dict) else None
     focus = ws.get("focus") if isinstance(ws.get("focus"), dict) else None
     xieyi = ws.get("xieyi") if isinstance(ws.get("xieyi"), dict) else None
-    xieyi = ws.get("xieyi") if isinstance(ws.get("xieyi"), dict) else None
     zone = get_zone()
     now_dt = _instant(now_iso, "now").astimezone(zone) if now_iso else datetime.now(zone)
     now_ms = int(now_dt.timestamp() * 1000)
     cost = compute_interruption_cost(snap, focus, now_ms)
-    threads = detect_dropped_threads(snap, xieyi, list_inbox(user), now_ms)
+    collected = collect_dropped_threads(snap, xieyi, list_inbox(user), now_ms, governance=gov)
     return {
         "governance": gov,
         "gate": cost,
         "trust": trust_status(gov),
-        "dropped_threads": threads,
+        "dropped_threads": collected["this_week"],
+        "carryover_threads": collected["carryover"],
+        "dropped_threads_summary": collected["summary"],
     }
 
 
@@ -743,8 +746,17 @@ def apply_governance_feedback(user: dict[str, Any], payload: object) -> dict[str
                 relevance_score=max(50, int(rescued.get("score") or 50)),
                 now=now_str,
             )
+    elif action in {"ignore_thread", "snooze_thread", "restore_thread"}:
+        days = int(payload.get("days") or 7) if action == "snooze_thread" else 7
+        gov = set_thread_state(
+            gov,
+            str(payload.get("thread_id") or ""),
+            action,
+            now_iso=payload.get("now") if isinstance(payload.get("now"), str) else now_str,
+            days=days,
+        )
     else:
-        raise ValueError("action 只能是 set_quiet_mode、mute、unmute 或 rescue")
+        raise ValueError("action 只能是 set_quiet_mode、mute、unmute、rescue、ignore_thread、snooze_thread 或 restore_thread")
 
     _save_governance(user["id"], profile, fb, gov, now_str)
     return get_governance_overview(user, now_iso=payload.get("now") if isinstance(payload.get("now"), str) else None)

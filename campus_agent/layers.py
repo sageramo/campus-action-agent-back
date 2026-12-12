@@ -98,6 +98,9 @@ def validate_snapshot_v3(snapshot: object, *, time_issues: dict[str, str] | None
         time_issues[item["id"]] = reason
 
     for item in snapshot["events"]:
+        for ts_field in ("created_at", "updated_at"):
+            if item.get(ts_field) is not None:
+                _instant(item[ts_field], f"event.{ts_field}")
         try:
             start = _instant(item["start_at"], "开始") if item["start_at"] else None
             end = _instant(item["end_at"], "结束") if item["end_at"] else None
@@ -109,6 +112,9 @@ def validate_snapshot_v3(snapshot: object, *, time_issues: dict[str, str] | None
         elif end and end <= start:
             invalid_time(item, "结束必须晚于开始，请核对活动起止。")
     for item in snapshot["tasks"]:
+        for ts_field in ("created_at", "updated_at", "first_seen_at"):
+            if item.get(ts_field) is not None:
+                _instant(item[ts_field], f"task.{ts_field}")
         try:
             earliest = _instant(item["earliest_start_at"], "最早开始") if item["earliest_start_at"] else None
             deadline = _instant(item["deadline_at"], "截止") if item["deadline_at"] else None
@@ -218,12 +224,13 @@ def _shortage(task: dict, reference: datetime, free: list[Interval], used: list[
     return max(task["estimate_minutes"] - available, 0)
 
 
-def calendar_snapshot(payload: object) -> dict[str, Any]:
+def calendar_snapshot(payload: object, *, _skip_validate: bool = False) -> dict[str, Any]:
     if not isinstance(payload, dict) or set(payload) - {"snapshot", "range", "now"} or "snapshot" not in payload:
         raise ValueError("请求体需要 snapshot，可选 range、now")
     snapshot = payload["snapshot"]
     time_issues: dict[str, str] = {}
-    validate_snapshot_v3(snapshot, time_issues=time_issues)
+    if not _skip_validate:
+        validate_snapshot_v3(snapshot, time_issues=time_issues)
     reference = _instant(snapshot["reference_time"], "reference_time")
     if "now" in payload and payload["now"] is None:
         raise ValueError("now 不能显式传 null；请提供当前时刻或省略")

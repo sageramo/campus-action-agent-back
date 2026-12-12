@@ -86,14 +86,54 @@ def _best_match(incoming_title: str, existing_items: list[dict], used_ids: set[s
     return None, 0.0
 
 
-def _field_changes(old: dict, new: dict, fields: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+def _user_edited_fields(target: dict, user_edited_map: dict[str, set[str]]) -> set[str]:
+    fields = set(user_edited_map.get(str(target.get("id") or ""), set()))
+    for ev in target.get("evidence") or []:
+        if isinstance(ev, dict) and ev.get("origin") == "user_input" and ev.get("field"):
+            fields.add(str(ev["field"]))
+    return fields
+
+
+def _should_correct_title(old_title: str, new_title: str, *, is_revision: bool) -> bool:
+    if not old_title or not new_title or old_title == new_title:
+        return False
+    # Fix prior partial/corrupted extraction ("明提交摄影作业" -> "提交摄影作业") without overwriting distinct titles unnecessarily.
+    if new_title in old_title and len(new_title) >= 2:
+        return True
+    if old_title in new_title and len(old_title) >= 2 and _title_similarity(old_title, new_title) >= 0.7:
+        return True
+    return is_revision and _title_similarity(old_title, new_title) >= 0.65
+
+
+def _field_changes(
+    old: dict,
+    new: dict,
+    fields: tuple[str, ...],
+    *,
+    protected: set[str] | None = None,
+    allow_title_fix: bool = False,
+    is_revision: bool = False,
+) -> tuple[dict[str, dict[str, Any]], list[str]]:
     changes: dict[str, dict[str, Any]] = {}
+    preserved: list[str] = []
+    prot = protected or set()
     for field in fields:
         new_val = new.get(field)
         old_val = old.get(field)
         if new_val is not None and new_val != old_val:
-            changes[field] = {"from": old_val, "to": new_val}
-    return changes
+            if field in prot:
+                preserved.append(field)
+            else:
+                changes[field] = {"from": old_val, "to": new_val}
+    if allow_title_fix:
+        new_title = str(new.get("title") or "").strip()
+        old_title = str(old.get("title") or "").strip()
+        if _should_correct_title(old_title, new_title, is_revision=is_revision):
+            if "title" in prot:
+                preserved.append("title")
+            else:
+                changes["title"] = {"from": old_title, "to": new_title}
+    return changes, preserved
 
 
 def _net_free_minutes(cal: dict) -> int:
@@ -338,6 +378,12 @@ def diff_notice(payload: object) -> dict[str, Any]:
         )
 
     is_revision_notice = bool(UPDATE_CUE_RE.search(text) or CANCEL_CUE_RE.search(text))
+    raw_user_edited = payload.get("user_edited_fields")
+    user_edited_map: dict[str, set[str]] = {}
+    if isinstance(raw_user_edited, dict):
+        for tid, flds in raw_user_edited.items():
+            if isinstance(flds, list):
+                user_edited_map[str(tid)] = {str(x) for x in flds if isinstance(x, str)}
     matched_ids: set[str] = set()
     operations: list[dict[str, Any]] = []
 
@@ -350,7 +396,11 @@ def diff_notice(payload: object) -> dict[str, Any]:
         target, score = _best_match(ev["title"], snapshot["events"], matched_ids)
         if target is not None:
             matched_ids.add(target["id"])
-            changes = _field_changes(target, ev, ("start_at", "end_at", "location"))
+            prot = _user_edited_fields(target, user_edited_map)
+            changes, preserved = _field_changes(
+                target, ev, ("start_at", "end_at", "location"),
+                protected=prot, allow_title_fix=True, is_revision=is_revision_notice,
+            )
             operations.append({
                 "kind": "event",
                 "action": "update" if changes else "unchanged",
@@ -359,6 +409,7 @@ def diff_notice(payload: object) -> dict[str, Any]:
                 "incoming": ev,
                 "confidence": score,
                 "changes": changes,
+                "preserved_user_fields": preserved,
             })
         else:
             operations.append({
@@ -369,6 +420,7 @@ def diff_notice(payload: object) -> dict[str, Any]:
                 "incoming": ev,
                 "confidence": 0.0,
                 "changes": {},
+                "preserved_user_fields": [],
             })
 
     # 3. Match extracted tasks (skip bogus dateless placeholder task when text was purely an explicit cancellation)
@@ -378,7 +430,11 @@ def diff_notice(payload: object) -> dict[str, Any]:
         target, score = _best_match(task["title"], snapshot["tasks"], matched_ids)
         if target is not None:
             matched_ids.add(target["id"])
-            changes = _field_changes(target, task, ("deadline_at", "earliest_start_at", "location"))
+            prot = _user_edited_fields(target, user_edited_map)
+            changes, preserved = _field_changes(
+                target, task, ("deadline_at", "earliest_start_at", "location"),
+                protected=prot, allow_title_fix=True, is_revision=is_revision_notice,
+            )
             operations.append({
                 "kind": "task",
                 "action": "update" if changes else "unchanged",
@@ -387,6 +443,7 @@ def diff_notice(payload: object) -> dict[str, Any]:
                 "incoming": task,
                 "confidence": score,
                 "changes": changes,
+                "preserved_user_fields": preserved,
             })
         else:
             operations.append({
@@ -397,6 +454,7 @@ def diff_notice(payload: object) -> dict[str, Any]:
                 "incoming": task,
                 "confidence": 0.0,
                 "changes": {},
+                "preserved_user_fields": [],
             })
 
     # 3b. Short title-less follow-up cancel/correction ("发错了，取消了" / "消息错了，应该是11月28日（周六）")
@@ -415,17 +473,20 @@ def diff_notice(payload: object) -> dict[str, Any]:
 
     ev_by_id = {ev["id"]: ev for ev in preview["events"]}
     tk_by_id = {tk["id"]: tk for tk in preview["tasks"]}
+    now_stamp = datetime.now(get_zone()).replace(microsecond=0).isoformat()
     for op in operations:
         if op["action"] == "cancel":
             pool = ev_by_id if op["kind"] == "event" else tk_by_id
             if op["target_id"] in pool:
                 pool[op["target_id"]]["status"] = "cancelled"
+                pool[op["target_id"]]["updated_at"] = now_stamp
         elif op["action"] == "update":
             pool = ev_by_id if op["kind"] == "event" else tk_by_id
             target = pool.get(op["target_id"])
             if target:
                 for field, diff in op["changes"].items():
                     target[field] = diff["to"]
+                target["updated_at"] = now_stamp
                 # Append source evidence trace from the revision notice
                 for ev_item in op["incoming"].get("evidence", []):
                     if ev_item["field"] in op["changes"]:
@@ -436,7 +497,7 @@ def diff_notice(payload: object) -> dict[str, Any]:
             else:
                 preview["tasks"].append(op["incoming"])
 
-    cal_before = calendar_snapshot({"snapshot": snapshot, "range": date_range})
+    cal_before = calendar_snapshot({"snapshot": snapshot, "range": date_range}, _skip_validate=True)
     cal_after = calendar_snapshot({"snapshot": preview, "range": date_range})
 
     before_work = {(w.get("task_id") or w.get("id")): (w["start"], w["end"]) for w in cal_before["layers"]["work"]}
@@ -462,6 +523,8 @@ def diff_notice(payload: object) -> dict[str, Any]:
         "source": extracted["source"],
         "summary": counts,
         "operations": operations,
+        "reference_context": extracted.get("reference_context"),
+        "pending_confirmations": extracted.get("pending_confirmations", []),
         "impact": {
             "conflicts_before": len(cal_before["conflicts"]),
             "conflicts_after": len(cal_after["conflicts"]),

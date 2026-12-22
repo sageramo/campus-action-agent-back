@@ -251,6 +251,28 @@ _SCHEMA_STATEMENTS = [
         created_at TEXT NOT NULL,
         resolved_at TEXT
     )""",
+    # 六司：每条记录在用户设备上加密，这里只有密文与逻辑时钟（见 life_vault.py）。
+    """CREATE TABLE IF NOT EXISTS life_vaults (
+        user_id TEXT PRIMARY KEY,
+        epoch TEXT NOT NULL,
+        salt TEXT NOT NULL,
+        iterations INTEGER NOT NULL,
+        check_iv TEXT NOT NULL,
+        check_ct TEXT NOT NULL,
+        seq BIGINT NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS life_records (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        hlc TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ct TEXT NOT NULL,
+        seq BIGINT NOT NULL,
+        PRIMARY KEY (user_id, id)
+    )""",
+    "CREATE INDEX IF NOT EXISTS idx_life_user_seq ON life_records (user_id, seq)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_inbox_user_source ON inbox_items (user_id, source_key)",
     "CREATE INDEX IF NOT EXISTS idx_inbox_user_status ON inbox_items (user_id, status, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_subs_user ON subscriptions (user_id, enabled)",

@@ -41,9 +41,11 @@ from .exact_solver import solve_snapshot
 from .group_coord import coordinate_group_slots, export_availability_mask
 from .image_extract import extract_notice_image
 from .layers import calendar_snapshot
+from .life_vault import change_vault, sync_life, vault_state
 from .layer_import import items_from_candidates, items_from_rules
 from .notice_diff import diff_notice
 from .observability import RequestTimer
+from .papers import paper_pool
 from .personal import with_personal
 from .proactive import (
     apply_governance_feedback,
@@ -187,12 +189,12 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "name": "司序·知所先后 API",
                     "message": "Backend is running. /api/v2/extract is a separately configured local model service.",
-                    "endpoints": ["/api/health", "/api/summary", "/api/multitime", "/api/conflict-cases", "/api/parse", "/api/conflicts", "/api/v2/calculate", "/api/v2/extract", "/api/v2/plan", "/api/v3/calendar", "/api/v3/extract", "/api/v3/timetable", "/api/v3/estimate-end", "/api/v3/advise", "/api/v3/chat", "/api/v3/solve", "/api/v3/notice-diff", "/api/v3/calibrate-capacity", "/api/v3/group/export-mask", "/api/v3/group/coordinate", "/api/v3/replan/parse-state", "/api/v3/replan/preview", "/api/v3/replan/confirm", "/api/v3/starter", "/api/v3/capacity/plan", "/api/v3/academic/progress"],
+                    "endpoints": ["/api/health", "/api/summary", "/api/multitime", "/api/conflict-cases", "/api/parse", "/api/conflicts", "/api/v2/calculate", "/api/v2/extract", "/api/v2/plan", "/api/v3/calendar", "/api/v3/extract", "/api/v3/timetable", "/api/v3/estimate-end", "/api/v3/advise", "/api/v3/chat", "/api/v3/solve", "/api/v3/notice-diff", "/api/v3/calibrate-capacity", "/api/v3/group/export-mask", "/api/v3/group/coordinate", "/api/v3/replan/parse-state", "/api/v3/replan/preview", "/api/v3/replan/confirm", "/api/v3/starter", "/api/v3/capacity/plan", "/api/v3/academic/progress", "/api/v3/life/vault", "/api/v3/life/sync", "/api/v3/papers"],
                 },
                 timer=timer,
             )
         if path == "/api/health":
-            return json_response(self, {"ok": True, "name": "司序·知所先后 API", "version": __version__, "capabilities": ["notice_candidates", "snapshot_v2", "model_notice_candidates_v1", "partial_fixed_start_v1", "bounded_planning_v1", "source_condition_guards_v1", "reminder_consolidation_v1", "date_reminder_folding_v1", "pending_event_supplement_v1", "attendance_requirement_folding_v1", "time_layers_v3", "timetable_v3", "timetable_image_v3", "appointments_v3", "conflict_strategies_v1", "end_estimate_v1", "public_model_access_v1", "strategy_advice_v1", "personal_reminders_v1", "agenda_chat_v1", "agenda_time_validation_v1", "exact_solver_v1", "notice_diff_v1", "capacity_calibration_v1", "privacy_group_coord_v1", "separate_clock_now_v1", "focus_cognitive_scheduling_v1", "replan_loop_v1", "starter_material_v1", "capacity_plan_v1", "agenda_chat_tools_v1", "agenda_chat_proposals_v1", "notice_image_v1", "auth_accounts_v1", "cloud_sync_v1", "agent_memory_v1", "goal_decompose_v1", "scenario_simulate_v1", "proactive_sensing_v1", "cron_scheduler_v1", "weekly_report_v1", "calendar_feed_v1", "push_reach_v1", "quiet_path_v1", "legible_filter_audit_v1", "graduated_trust_v1", "dropped_threads_v1", "password_change_v1", "web_push_v1", "task_created_at_v1", "weekly_threads_v2", "multi_clause_personal_v1", "request_timing_v1", "academic_progress_v1"], "model_extraction": extraction_service_status(), "timetable_model": deepseek_status(), "model_access": PUBLIC_MODEL_GATE.status(), "storage": storage_status()}, timer=timer)
+            return json_response(self, {"ok": True, "name": "司序·知所先后 API", "version": __version__, "capabilities": ["notice_candidates", "snapshot_v2", "model_notice_candidates_v1", "partial_fixed_start_v1", "bounded_planning_v1", "source_condition_guards_v1", "reminder_consolidation_v1", "date_reminder_folding_v1", "pending_event_supplement_v1", "attendance_requirement_folding_v1", "time_layers_v3", "timetable_v3", "timetable_image_v3", "appointments_v3", "conflict_strategies_v1", "end_estimate_v1", "public_model_access_v1", "strategy_advice_v1", "personal_reminders_v1", "agenda_chat_v1", "agenda_time_validation_v1", "exact_solver_v1", "notice_diff_v1", "capacity_calibration_v1", "privacy_group_coord_v1", "separate_clock_now_v1", "focus_cognitive_scheduling_v1", "replan_loop_v1", "starter_material_v1", "capacity_plan_v1", "agenda_chat_tools_v1", "agenda_chat_proposals_v1", "notice_image_v1", "auth_accounts_v1", "cloud_sync_v1", "agent_memory_v1", "goal_decompose_v1", "scenario_simulate_v1", "proactive_sensing_v1", "cron_scheduler_v1", "weekly_report_v1", "calendar_feed_v1", "push_reach_v1", "quiet_path_v1", "legible_filter_audit_v1", "graduated_trust_v1", "dropped_threads_v1", "password_change_v1", "web_push_v1", "task_created_at_v1", "weekly_threads_v2", "multi_clause_personal_v1", "request_timing_v1", "academic_progress_v1", "life_vault_v1", "paper_pool_v1"], "model_extraction": extraction_service_status(), "timetable_model": deepseek_status(), "model_access": PUBLIC_MODEL_GATE.status(), "storage": storage_status()}, timer=timer)
         if path.startswith("/api/v3/calendar/feed/") and path.endswith(".ics"):
             # 系统日历订阅：日历 App 带不了 Authorization 头，所以口令在地址里（HMAC 签名，可在设置里作废换新）。
             text = feed_for_token(path[len("/api/v3/calendar/feed/"):-len(".ics")])
@@ -208,12 +210,18 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return None
+        if path == "/api/v3/papers":
+            # 公开、只读、分类有白名单且带缓存：访客也能用，外呼次数与访问量无关。
+            try:
+                return json_response(self, paper_pool(query.get("cats", [""])[0]), timer=timer)
+            except ValueError as exc:
+                return json_response(self, {"error": str(exc), "code": "validation_error"}, 400, timer=timer)
         if path == "/api/v3/reach":
             try:
                 return json_response(self, reach_state(require_user(self.headers.get("Authorization"))))
             except AuthError as exc:
                 return json_response(self, {"error": str(exc), "code": exc.code, **exc.details}, exc.status)
-        if path in {"/api/v3/auth/me", "/api/v3/workspace", "/api/v3/agent/profile", "/api/v3/agent/subscriptions", "/api/v3/agent/inbox", "/api/v3/agent/governance"}:
+        if path in {"/api/v3/auth/me", "/api/v3/workspace", "/api/v3/agent/profile", "/api/v3/agent/subscriptions", "/api/v3/agent/inbox", "/api/v3/agent/governance", "/api/v3/life/vault"}:
             try:
                 t_handler = time.perf_counter()
                 user = require_user(self.headers.get("Authorization"))
@@ -228,6 +236,8 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                     res = {"subscriptions": list_subscriptions(user)}
                 elif path == "/api/v3/agent/governance":
                     res = get_governance_overview(user, now_iso=query.get("now", [None])[0])
+                elif path == "/api/v3/life/vault":
+                    res = vault_state(user)
                 else:
                     res = {"items": list_inbox(user)}
                 timer.mark("handler", t_handler)
@@ -292,7 +302,7 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
             if inner and "/" not in inner:
                 resolve_item_id = inner
         core_routes = {"/api/parse", "/api/conflicts", "/api/v2/calculate", "/api/v2/extract", "/api/v2/plan", "/api/v3/calendar", "/api/v3/extract", "/api/v3/timetable", "/api/v3/estimate-end", "/api/v3/advise", "/api/v3/chat", "/api/v3/solve", "/api/v3/notice-diff", "/api/v3/calibrate-capacity", "/api/v3/group/export-mask", "/api/v3/group/coordinate", "/api/v3/replan/parse-state", "/api/v3/replan/preview", "/api/v3/replan/confirm", "/api/v3/starter", "/api/v3/capacity/plan"}
-        cloud_routes = {"/api/v3/reach/settings", "/api/v3/reach/test", "/api/v3/reach/web-push/subscribe", "/api/v3/reach/web-push/unsubscribe", "/api/v3/auth/register", "/api/v3/auth/login", "/api/v3/auth/logout", "/api/v3/auth/change-password", "/api/v3/workspace/sync", "/api/v3/academic/progress", "/api/v3/agent/profile", "/api/v3/agent/decompose-goal", "/api/v3/agent/simulate", "/api/v3/agent/weekly-report", "/api/v3/agent/subscriptions", "/api/v3/agent/run-now", "/api/v3/cron/tick", "/api/v3/agent/governance/feedback", "/api/v3/agent/governance/trust"}
+        cloud_routes = {"/api/v3/life/vault", "/api/v3/life/sync", "/api/v3/reach/settings", "/api/v3/reach/test", "/api/v3/reach/web-push/subscribe", "/api/v3/reach/web-push/unsubscribe", "/api/v3/auth/register", "/api/v3/auth/login", "/api/v3/auth/logout", "/api/v3/auth/change-password", "/api/v3/workspace/sync", "/api/v3/academic/progress", "/api/v3/agent/profile", "/api/v3/agent/decompose-goal", "/api/v3/agent/simulate", "/api/v3/agent/weekly-report", "/api/v3/agent/subscriptions", "/api/v3/agent/run-now", "/api/v3/cron/tick", "/api/v3/agent/governance/feedback", "/api/v3/agent/governance/trust"}
         if parsed.path not in core_routes and parsed.path not in cloud_routes and resolve_item_id is None:
             timer.emit_log(status=404, error_code="unknown_endpoint")
             return json_response(self, {"error": "unknown endpoint", "code": "unknown_endpoint", "request_id": timer.req_id}, 404, timer=timer)
@@ -304,11 +314,12 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
             if length < 0:
                 raise ValueError("Content-Length不得为负数")
             snapshot_request = parsed.path in {"/api/v2/calculate", "/api/v2/plan", "/api/v3/calendar", "/api/v3/solve", "/api/v3/notice-diff", "/api/v3/calibrate-capacity", "/api/v3/group/export-mask", "/api/v3/replan/parse-state", "/api/v3/replan/preview", "/api/v3/replan/confirm", "/api/v3/capacity/plan", "/api/v3/chat", "/api/v3/workspace/sync", "/api/v3/agent/decompose-goal", "/api/v3/agent/simulate", "/api/v3/agent/weekly-report"}
+            life_request = parsed.path == "/api/v3/life/sync"  # 500 条密文，每条至多 8KiB
             # Timetable and notice/poster screenshots arrive as base64 and can exceed 1MiB.
             if parsed.path == "/api/v3/academic/progress":
                 limit = MAX_ACADEMIC_BODY_BYTES
             else:
-                limit = MAX_SNAPSHOT_BODY_BYTES if snapshot_request or parsed.path in {"/api/v3/timetable", "/api/v3/extract"} else MAX_BODY_BYTES
+                limit = MAX_SNAPSHOT_BODY_BYTES if snapshot_request or life_request or parsed.path in {"/api/v3/timetable", "/api/v3/extract"} else MAX_BODY_BYTES
             if length > limit:
                 if parsed.path == "/api/v3/academic/progress":
                     message = "请求体超过256KiB，请精简学业记录后重试"
@@ -369,6 +380,10 @@ class CampusAgentHandler(BaseHTTPRequestHandler):
                 result = change_password(auth_header, payload)
             elif parsed.path == "/api/v3/workspace/sync":
                 result = sync_workspace(require_user(auth_header), payload)
+            elif parsed.path == "/api/v3/life/vault":
+                result = change_vault(require_user(auth_header), payload)
+            elif parsed.path == "/api/v3/life/sync":
+                result = sync_life(require_user(auth_header), payload)
             elif parsed.path == "/api/v3/academic/progress":
                 require_user(auth_header)
                 result = evaluate_academic_progress(payload)

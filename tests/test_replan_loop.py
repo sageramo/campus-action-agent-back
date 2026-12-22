@@ -51,7 +51,7 @@ class ReplanLoopTests(unittest.TestCase):
     def test_health_declares_129_replan_and_focus_capabilities(self) -> None:
         with urlopen(f"{self.base_url}/api/health", timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        self.assertEqual(data["version"], "1.32")
+        self.assertEqual(data["version"], "2.0")
         self.assertIn("replan_loop_v1", data["capabilities"])
         self.assertIn("focus_cognitive_scheduling_v1", data["capabilities"])
         self.assertIn("starter_material_v1", data["capabilities"])

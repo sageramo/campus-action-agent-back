@@ -658,7 +658,7 @@ def collect_dropped_threads(
                 "kind": "stale_handnote",
                 "ref_id": str(note.get("id")),
                 "title": _clean_str(note.get("title"), 80),
-                "reason": f"手札 {ndate} 记下后尚未勾选，也未顺延",
+                "reason": f"{ndate} 记下后尚未勾选，也未顺延",
                 "urgency": 75 if bucket == "this_week" else 68,
                 "age_days": age_days,
                 "created_at": None,
@@ -692,7 +692,7 @@ def collect_dropped_threads(
                 "kind": "stale_handnote",
                 "ref_id": tid,
                 "title": _clean_str(task.get("title"), 80),
-                "reason": f"手札 {ndate} 记下后尚未勾选，也未顺延",
+                "reason": f"{ndate} 记下后尚未勾选，也未顺延",
                 "urgency": 75 if bucket == "this_week" else 68,
                 "age_days": age_days,
                 "created_at": task.get("created_at") or task.get("first_seen_at"),
@@ -747,7 +747,7 @@ def collect_dropped_threads(
         if age_days >= 5.0 or (goal_hit and age_days >= 1.0):
             days_int = max(1, int(age_days))
             bucket = "this_week" if created_ms >= week_start_ms else "carryover"
-            reason = f"与青云之志「{goal_hit[:18]}」相关，已放 {days_int} 天" if goal_hit else f"在「草堂拾遗」放了 {days_int} 天，尚未安排"
+            reason = f"与青云「{goal_hit[:18]}」相关，已放 {days_int} 天" if goal_hit else f"在「拾遗」放了 {days_int} 天，尚未安排"
             created_iso = datetime.fromtimestamp(created_ms / 1000, tz=zone).replace(microsecond=0).isoformat()
             _emit({
                 "id": f"dt-wish-{wish.get('id')}",

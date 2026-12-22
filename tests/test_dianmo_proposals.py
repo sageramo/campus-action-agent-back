@@ -1,4 +1,4 @@
-"""propose_items 认得点墨（.118）：todo 进清单为不定时的个人事项，goal 不进清单、由网页记进青云之志。"""
+"""propose_items 认得点墨（.118）：todo 进清单为不定时的个人事项，goal 不进清单、由网页记进青云。"""
 from datetime import datetime
 import json
 from pathlib import Path

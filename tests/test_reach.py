@@ -276,7 +276,7 @@ class ReachApiTests(unittest.TestCase):
         self.assertTrue(any(item["id"] == "t-dianmo-bu" and item["kind"] == "dianmo" for item in soon_bu))
         dm_title, dm_body = reach.soon_text([item for item in soon_bu if item["id"] == "t-dianmo-bu"][0], ms("2026-11-25T16:00:00+08:00"))
         self.assertEqual(dm_title, "健身训练 · 还有 2 小时截止")
-        self.assertIn("手札烟水（晡·下午）", dm_body)
+        self.assertIn("当日事（晡·下午）", dm_body)
 
         # Scheduled 落笔 work block starting soon (at 09:40 -> 10:40, tested at 08:40) triggers work reminder
         soon_wk = reach.soon_items(snap, ms("2026-11-25T08:40:00+08:00"), xieyi=xieyi)

@@ -881,7 +881,7 @@ def replan_preview(payload: object) -> dict[str, Any]:
                     "name": plan_name,
                     "reason": "calendar_replay_mismatch",
                     "same_as": None,
-                    "detail": f"该方案含复杂分段结构，写回 v3 快照后与 /api/v3/calendar 重算结果存在 {len(mismatches)} 处差异，已跳过以免画卷失真。",
+                    "detail": f"该方案含复杂分段结构，写回 v3 快照后与 /api/v3/calendar 重算结果存在 {len(mismatches)} 处差异，已跳过以免日历失真。",
                 })
                 continue
 
@@ -1095,7 +1095,7 @@ def replan_preview(payload: object) -> dict[str, Any]:
             needs_decision = True
             decision_reason = (
                 f"本次变化导致 {primary['metrics']['moved_tasks']} 项任务移动"
-                f"（总移动量 {primary['metrics']['moved_minutes']} 分钟），需要你预览确认后再写回画卷。"
+                f"（总移动量 {primary['metrics']['moved_minutes']} 分钟），需要你预览确认后再写回日历。"
             )
 
     for p in candidate_plans:
@@ -1223,9 +1223,9 @@ def replan_confirm(payload: object) -> dict[str, Any]:
     # validation.passed is None when there is no work to schedule (nothing to check), which is not a failure.
     if mismatches or cal_check["validation"]["passed"] is False:
         diff_desc = "；".join(
-            f"「{m['title']}」预期 {[(b['start'], b['end']) for b in m['expected']]}，画卷实际 {[(b['start'], b['end']) for b in m['actual']]}"
+            f"「{m['title']}」预期 {[(b['start'], b['end']) for b in m['expected']]}，日历实际 {[(b['start'], b['end']) for b in m['actual']]}"
             for m in mismatches[:3]
-        ) or "画卷校验未通过"
+        ) or "日历校验未通过"
         raise ReplanConflictError(
             f"写回快照后经 /api/v3/calendar 重算与所选预览方案不一致，已拒绝确认：{diff_desc}",
             expected_revision=base_revision,
@@ -1247,5 +1247,5 @@ def replan_confirm(payload: object) -> dict[str, Any]:
             "verified_tasks": len(expected_by_task),
             "mismatches": [],
         },
-        "summary": f"已确认应用方案「{plan_id}」并通过画卷逐段核对，清单版本由 {current_revision} 升级至 {confirmed['revision']}。",
+        "summary": f"已确认应用方案「{plan_id}」并通过日历逐段核对，清单版本由 {current_revision} 升级至 {confirmed['revision']}。",
     }

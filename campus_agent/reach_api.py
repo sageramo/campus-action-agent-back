@@ -132,7 +132,7 @@ def test_push(user: dict[str, Any], payload: object) -> dict[str, Any]:
         res = reach.deliver_web_push_all(
             subs,
             "司序 · 锁屏推送已通",
-            "网页关着也能弹出：每日 7:00 早报（时序山水与手札烟水）以及落笔与点墨临近提醒都会直达这里。",
+            "网页关着也能弹出：每日 7:00 早报（时间轴与当日事）以及落笔与点墨临近提醒都会直达这里。",
             url="./#/calendar",
             tag="sixu-test",
         )

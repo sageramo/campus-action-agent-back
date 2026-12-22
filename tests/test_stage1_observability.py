@@ -52,10 +52,10 @@ class Stage1ObservabilityAndLatencyTests(unittest.TestCase):
         with redirect_stdout(buf):
             st_h, health, hdr_h = self._req("GET", "/api/health")
             self.assertEqual(st_h, 200)
-            self.assertEqual(health["version"], "1.32")
+            self.assertEqual(health["version"], "2.0")
             self.assertIn("task_created_at_v1", health["capabilities"])
             self.assertTrue(hdr_h.get("x-request-id", "").startswith("req-"))
-            self.assertEqual(hdr_h.get("x-server-version"), "1.32")
+            self.assertEqual(hdr_h.get("x-server-version"), "2.0")
             self.assertIn("total;dur=", hdr_h.get("server-timing", ""))
 
             st_reg, reg, _ = self._req("POST", "/api/v3/auth/register", {"email": "obs@example.edu.cn", "password": secret_pw})

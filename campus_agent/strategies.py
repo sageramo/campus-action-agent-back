@@ -140,7 +140,7 @@ def attach_strategies(conflicts: list[dict], *, snapshot: dict, reference: datet
                                             {"routine_id": routine_id, "date": day}))
             else:
                 strategies.append(_strategy("cancel_event", f"放弃「{other['title']}」", "保留约定，划掉另一件。", {"event_id": other["id"]}))
-            strategies.append(_strategy("cancel_event", f"取消约定「{mine['title']}」", "约定不去了，从画卷上划掉。", {"event_id": mine["id"]}, recommended=not strategies))
+            strategies.append(_strategy("cancel_event", f"取消约定「{mine['title']}」", "约定不去了，从日历上划掉。", {"event_id": mine["id"]}, recommended=not strategies))
         elif kind == "temporary_routine_overlap":
             event, routine = items[0], items[1]
             routine_id, day = routine["id"].rsplit("@", 1)
@@ -167,7 +167,7 @@ def attach_strategies(conflicts: list[dict], *, snapshot: dict, reference: datet
                 deadline = _instant(task["deadline_at"], "deadline")
                 if deadline <= reference:
                     advice = "这件事尚未过截止，只是当前「开始安排时刻」设在了它之后；切回当前时间即可排入。"
-                    strategies.append(_strategy("review", "去铺纸切回当前时间", "把「开始安排时刻」恢复为当前时间，画卷会立刻按今天重新排程。", {"page": "time"}, recommended=True))
+                    strategies.append(_strategy("review", "去铺纸切回当前时间", "把「开始安排时刻」恢复为当前时间，日历会立刻按今天重新排程。", {"page": "time"}, recommended=True))
                 elif not task["splittable"]:
                     advice = "这件事要求一口气做完，留白却是零碎的；允许拆开做最省事。"
                     strategies.append(_strategy("update_task", "允许拆开做", "分几段放进截止前的留白。", {"task_id": task["id"], "patch": {"splittable": True}}, recommended=True))

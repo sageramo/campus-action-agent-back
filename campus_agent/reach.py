@@ -233,7 +233,7 @@ def _first_routine_date(routine: dict[str, Any]) -> str | None:
 
 
 def _work_blocks(snapshot: dict[str, Any], now_ms: int) -> list[dict[str, Any]]:
-    """已排好的落笔块：用和画卷同一个排程引擎现算，失败就不带（订阅照样有截止与课表）。"""
+    """已排好的落笔块：用和日历同一个排程引擎现算，失败就不带（订阅照样有截止与课表）。"""
     try:
         from .layers import calendar_snapshot
 
@@ -444,7 +444,7 @@ def _hm(ms: int) -> str:
 
 
 def daily_digest(snapshot: dict[str, Any] | None, now_ms: int, *, xieyi: dict[str, Any] | None = None) -> tuple[str, str] | None:
-    """今天要做的：时序山水（除底色外：截止、突发/约定、已排落笔块）+ 手札烟水（点墨）+ 明天截止预告。"""
+    """今天要做的：日历（除底色外：截止、突发/约定、已排落笔块）+ 当日事（点墨）+ 明天截止预告。"""
     snap = snapshot if isinstance(snapshot, dict) else {}
     today = _bj(now_ms).date()
     window_start = now_ms - 6 * 3600000
@@ -504,7 +504,7 @@ def soon_text(t: dict[str, Any], now_ms: int) -> tuple[str, str]:
     if kind == "dianmo":
         slot_k = str(t.get("slot") or "")
         slot_label = XIEYI_SLOTS[slot_k][0] if slot_k in XIEYI_SLOTS else ""
-        detail = f"手札烟水（{slot_label}）· {_hm(t['at'])} 截止" if slot_label else f"手札烟水 · {_hm(t['at'])} 截止"
+        detail = f"当日事（{slot_label}）· {_hm(t['at'])} 截止" if slot_label else f"当日事 · {_hm(t['at'])} 截止"
         return f"{t['title']} · 还有 {left_text}截止", detail
     if kind == "work":
         detail = f"{_hm(t['at'])}-{_hm(t['end'])} 已排落笔块" if t.get("end") else f"{_hm(t['at'])} 开始落笔"

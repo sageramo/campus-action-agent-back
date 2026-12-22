@@ -278,7 +278,7 @@ def recompute_feedback_metrics(
         recommendations.append({
             "code": "low_goal_alignment",
             "level": "info",
-            "title": f"28 天专注只有 {goal_alignment_pct}% 对齐你的「青云之志」",
+            "title": f"28 天专注只有 {goal_alignment_pct}% 对齐你的「青云」",
             "detail": "近期大量砚耕时间落在了临时杂务或非目标事项上，建议下周优先在「晨/晡」锁定一块完整时段给核心志向。",
             "action_hint": "使用「志向拆解」落入本周具体时段",
         })
@@ -295,7 +295,7 @@ def recompute_feedback_metrics(
             "code": "healthy_loop",
             "level": "ok",
             "title": "节奏稳定，估算与执行基本同步",
-            "detail": "近四周任务完成率与学休节律保持平稳，可以按现有节奏继续推进青云之志。",
+            "detail": "近四周任务完成率与学休节律保持平稳，可以按现有节奏继续推进青云。",
             "action_hint": "每周日生成一次复盘周报即可",
         })
 

@@ -282,20 +282,12 @@ def recompute_feedback_metrics(
             "detail": "近期大量砚耕时间落在了临时杂务或非目标事项上，建议下周优先在「晨/晡」锁定一块完整时段给核心志向。",
             "action_hint": "使用「志向拆解」落入本周具体时段",
         })
-    if study_7d >= 300 and leisure_7d < 60:
-        recommendations.append({
-            "code": "rest_deficit",
-            "level": "info",
-            "title": "本周闲暇休歇记录偏少",
-            "detail": f"近 7 天已砚耕 {study_7d} 分钟，闲暇仅 {leisure_7d} 分钟，记得在案头伴读切到「休歇」保留恢复空间。",
-            "action_hint": "预留晚间或周末休歇时段",
-        })
     if not recommendations:
         recommendations.append({
             "code": "healthy_loop",
             "level": "ok",
             "title": "节奏稳定，估算与执行基本同步",
-            "detail": "近四周任务完成率与学休节律保持平稳，可以按现有节奏继续推进青云。",
+            "detail": "近四周任务完成率与专注节律保持平稳，可以按现有节奏继续推进青云。",
             "action_hint": "每周日生成一次复盘周报即可",
         })
 
@@ -586,7 +578,7 @@ def generate_weekly_report(
                 goals.append(g)
 
     highlights = [
-        f"近 7 天累计砚耕专注 {fb['study_7d_minutes']} 分钟、闲暇休歇 {fb['leisure_7d_minutes']} 分钟（28 天活跃 {fb['active_days_28d']} 天）。",
+        f"近 7 天累计砚耕专注 {fb['study_7d_minutes']} 分钟（28 天活跃 {fb['active_days_28d']} 天）。",
         f"任务完成情况：已完成 {fb['completed_tasks']} 项，待完成 {fb['active_tasks']} 项，当前逾期 {fb['overdue_tasks']} 项，实际/预估耗时系数 ×{fb['optimism_factor']}。",
     ]
     if goals:

@@ -60,7 +60,7 @@ TOOL_SYSTEM = """你是司序，在研磨里帮大学生用最省事的自然语
 用途：当用户用自然语言要新增一项或多项日程、约定、突发活动、截止任务、个人任务、当日事或长远目标时（如“下周二下午三点前交大创PPT，大概三小时，顺便周五晚上和室友吃火锅”“帮我记下明天两点半答辩”“提醒我周六复习高数”“记一下买牙膏”“这学期过六级”），翻译成结构化草案供确定性引擎校验并生成一键确认卡。
 输出格式：
 {"tool":"propose_items","arguments":{"items":[{"kind":"temporary|appointment|deadline|personal|todo|goal","title":"简明事项名","horizon":"week|month|term 或 null（仅 goal 用）","date":"YYYY-MM-DD 或 null（todo / personal 可填）","slot":"chen|wu|bu|mu 或 null（todo / personal 可填：晨06-12/午12-13:30/晡13:30-18/暮18-24）","start_at":"YYYY-MM-DDTHH:MM:SS+08:00 或 null","end_at":"ISO 或 null","deadline_at":"ISO 或 null","earliest_start_at":"ISO 或 null","estimate_minutes":null,"location":null}]}}
-六类严格区分，对应三个去处（前四类是「落笔」，排进日历的时间轴；后两类是「点墨」，分别记进日历的当日事与青云；拾遗不通过研墨写入）：
+六类严格区分，对应三个去处（前四类是「落笔」，排进日历的时间轴；后两类是「点墨」，分别记进日历的当日事与青云；锦囊不通过研墨写入）：
 - temporary（突发）：外部安排、到点必须到场的校园活动/讲座/考试/答辩/面试/路演/集体会议（填 start_at，没说结束就留 null，绝不瞎编结束时间）；
 - appointment（约定）：用户自己跟自己或朋友定下来的固定时段（如吃火锅、看电影、取快递、约自习，填 start_at 与可选 end_at）；
 - deadline（截止之事）：有外部或明确交付节点的任务（如交作业、交大创PPT、填报名表，填 deadline_at）；
@@ -435,7 +435,7 @@ def _build_add_items_proposal(
         item_date: str | None = None
         item_slot: str | None = None
         if bucket == "task" and layer_kind == "todo":
-            # 点墨 · 手札待办：落进手札烟水（指定或当天对应时段），绝不留无日期掉进草堂拾遗。
+            # 点墨 · 手札待办：落进手札烟水（指定或当天对应时段），绝不留无日期掉进草堂锦囊。
             raw_date = str(entry.get("date") or "").strip()
             parsed_e = _parse_local_iso(entry.get("earliest_start_at"), zone)
             parsed_d = _parse_local_iso(entry.get("deadline_at"), zone)

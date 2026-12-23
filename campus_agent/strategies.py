@@ -156,7 +156,7 @@ def attach_strategies(conflicts: list[dict], *, snapshot: dict, reference: datet
         elif kind == "routine_overlap":
             first, second = items[0], items[1]
             advice = "底色每周重复，两门课撞在一起多半是课表录入有误（例如单双周没标），先核对课表。"
-            strategies.append(_strategy("review", "去铺纸核对课表", "检查这两项的星期、节次和单双周。", {"page": "time"}, recommended=True))
+            strategies.append(_strategy("review", "去起居核对课表", "检查这两项的星期、节次和单双周。", {"page": "time"}, recommended=True))
             for keep, drop in ((first, second), (second, first)):
                 drop_id, day = drop["id"].rsplit("@", 1)
                 strategies.append(_strategy("skip_routine_date", f"这次只上「{keep['title']}」", f"底色里记下 {day} 不上「{drop['title']}」。", {"routine_id": drop_id, "date": day}))
@@ -167,7 +167,7 @@ def attach_strategies(conflicts: list[dict], *, snapshot: dict, reference: datet
                 deadline = _instant(task["deadline_at"], "deadline")
                 if deadline <= reference:
                     advice = "这件事尚未过截止，只是当前「开始安排时刻」设在了它之后；切回当前时间即可排入。"
-                    strategies.append(_strategy("review", "去铺纸切回当前时间", "把「开始安排时刻」恢复为当前时间，日历会立刻按今天重新排程。", {"page": "time"}, recommended=True))
+                    strategies.append(_strategy("review", "去起居切回当前时间", "把「开始安排时刻」恢复为当前时间，日历会立刻按今天重新排程。", {"page": "time"}, recommended=True))
                 elif not task["splittable"]:
                     advice = "这件事要求一口气做完，留白却是零碎的；允许拆开做最省事。"
                     strategies.append(_strategy("update_task", "允许拆开做", "分几段放进截止前的留白。", {"task_id": task["id"], "patch": {"splittable": True}}, recommended=True))
@@ -183,14 +183,14 @@ def attach_strategies(conflicts: list[dict], *, snapshot: dict, reference: datet
                     if task["estimate_minutes"] and task["estimate_minutes"] - missing >= SMALL_BLOCK:
                         reduced = task["estimate_minutes"] - missing
                         strategies.append(_strategy("update_task", f"预计用时压到{reduced}分钟", "如果能做得更快，按留白够用的时长来做。", {"task_id": task["id"], "patch": {"estimate_minutes": reduced}}))
-                strategies.append(_strategy("review", "去笔墨改截止或用时", "比如联系老师延期后改截止。", {"page": "items", "item": task["id"]}))
+                strategies.append(_strategy("review", "去诸事改截止或用时", "比如联系老师延期后改截止。", {"page": "items", "item": task["id"]}))
         elif kind == "overdue":
             task = tasks.get(items[0]["id"])
             advice = "截止已过：做完了就标记完成，没做也不必再做就取消，延期了就改截止。"
             if task:
                 strategies.append(_strategy("update_task", "已经做完", "标记完成，不再提醒。", {"task_id": task["id"], "patch": {"status": "completed"}}, recommended=True))
                 strategies.append(_strategy("update_task", "不做了", "标记取消。", {"task_id": task["id"], "patch": {"status": "cancelled"}}))
-                strategies.append(_strategy("review", "延期了，去改截止", "在笔墨里改截止时间。", {"page": "items", "item": task["id"]}))
+                strategies.append(_strategy("review", "延期了，去改截止", "在诸事里改截止时间。", {"page": "items", "item": task["id"]}))
         conflict["advice"] = advice
         conflict["strategies"] = [strategy for strategy in strategies
                                   if strategy["action"] != "cancel_event" or strategy["params"]["event_id"] in events]

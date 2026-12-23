@@ -171,7 +171,9 @@ class AgentPlatformTests(unittest.TestCase):
         })
         self.assertEqual(st_over, 200)
         self.assertFalse(dec_over["feasible"])
-        self.assertIn("物理时间过载", dec_over["verdict"])
+        self.assertIn("还差", dec_over["verdict"])
+        self.assertTrue(all(step["week_offset"] == 0 for step in dec_over["milestones"]), "周志的几步都在本周")
+        self.assertTrue(dec_over["milestones"][0]["title"].endswith("翻一遍目录，挑出要学的"))
 
         # Scenario comparison (06)
         st_sim, sim = self.req("POST", "/api/v3/agent/simulate", {

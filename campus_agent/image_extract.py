@@ -187,11 +187,11 @@ def extract_notice_image(payload: object) -> dict[str, Any]:
             elif day and period in PERIOD_START:
                 hh, mm = PERIOD_START[period]
                 start_at = _iso_at(day, hh, mm, zone)
-                notes.append(f"原图仅标注「{period}」，暂按 {hh:02d}:{mm:02d} 开始标出，可在笔墨微调。")
+                notes.append(f"原图仅标注「{period}」，暂按 {hh:02d}:{mm:02d} 开始标出，可在诸事微调。")
             elif day:
-                notes.append(f"原图日期为 {day.isoformat()}，但未写具体时刻（时间待定），可在笔墨补填。")
+                notes.append(f"原图日期为 {day.isoformat()}，但未写具体时刻（时间待定），可在诸事补填。")
             else:
-                notes.append("原图缺少具体日期或时刻，请核对后在笔墨补填。")
+                notes.append("原图缺少具体日期或时刻，请核对后在诸事补填。")
             item = {
                 "id": _id("e"),
                 "kind": layer_kind,
@@ -218,13 +218,13 @@ def extract_notice_image(payload: object) -> dict[str, Any]:
                     deadline_at = _iso_at(day, start_clk[0], start_clk[1], zone)
                 else:
                     deadline_at = _iso_at(day, 23, 59, zone)
-                    notes.append("原图未写具体截止时刻，暂按当日 23:59 计，可在笔墨微调。")
+                    notes.append("原图未写具体截止时刻，暂按当日 23:59 计，可在诸事微调。")
                 if layer_kind == "personal":
                     earliest_start_at = _iso_at(day, 0, 0, zone)
                     if earliest_start_at >= deadline_at:
                         earliest_start_at = None
             else:
-                notes.append("原图缺少具体截止日期，请核对后在笔墨补填。")
+                notes.append("原图缺少具体截止日期，请核对后在诸事补填。")
             item = {
                 "id": _id("t"),
                 "title": title,

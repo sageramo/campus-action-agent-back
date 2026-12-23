@@ -297,7 +297,7 @@ def _compute_calendar_slots(
             "free_time_defined": False,
             "slots": [],
             "surrounding_slots": [],
-            "warnings": ["还没有设置每天的作息范围，暂时算不出可用时间。请先在铺纸设置作息。"],
+            "warnings": ["还没有设置每天的作息范围，暂时算不出可用时间。请先在起居设置作息。"],
             "cal_result": cal_result,
         }
 
@@ -411,7 +411,7 @@ def check_scope_capacity(payload: object) -> dict[str, Any]:
         "to": _iso(bounds["to_dt"]),
     }
     if not computed["free_time_defined"]:
-        summary = "还没有设置每天的作息范围，暂时算不出可用时间。请先在铺纸设置作息。"
+        summary = "还没有设置每天的作息范围，暂时算不出可用时间。请先在起居设置作息。"
     elif total == 0:
         summary = f"{bounds['label']}已无剩余留白（0 分钟），已扣除已录入的固定占用和已排任务。"
     else:
@@ -1050,7 +1050,7 @@ def plan_capacity(payload: object) -> dict[str, Any]:
             "free_slots": [],
             "tradeoffs": [],
             "warnings": computed["warnings"],
-            "summary": "还没有设置每天的作息范围，暂时算不出排不排得开；请先在铺纸里设置作息。",
+            "summary": "还没有设置每天的作息范围，暂时算不出排不排得开；请先在起居里设置作息。",
         }
 
     free_slots: list[Interval] = computed["slots"]

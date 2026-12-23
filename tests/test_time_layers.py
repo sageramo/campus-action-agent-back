@@ -222,11 +222,11 @@ class WorkTimeTests(TestCase):
         self.assertEqual(states['t-past'], 'overdue')
         # Warning explains that reference_time is in the future
         self.assertTrue(any('11月25日 13:30' in w and '使用当前时间' in w for w in result['warnings']))
-        # Estimated task before future reference_time gets "去铺纸切回当前时间" instead of "已过截止"
+        # Estimated task before future reference_time gets "去起居切回当前时间" instead of "已过截止"
         est_conflict = next(c for c in result['conflicts'] if c['items'][0]['id'] == 't-est')
         self.assertEqual(est_conflict['type'], 'work_shortage')
         self.assertIn('尚未过截止', est_conflict['reason'])
-        self.assertEqual(est_conflict['strategies'][0]['label'], '去铺纸切回当前时间')
+        self.assertEqual(est_conflict['strategies'][0]['label'], '去起居切回当前时间')
         self.assertEqual(est_conflict['strategies'][0]['params'], {'page': 'time'})
 
     def test_work_never_starts_before_the_reference_time(self):

@@ -246,7 +246,7 @@ def calendar_snapshot(payload: object, *, _skip_validate: bool = False) -> dict[
         ref_local = reference.astimezone(get_zone())
         warnings.append(
             f"当前「开始安排时刻」设在未来（{ref_local.month}月{ref_local.day}日 {ref_local.strftime('%H:%M')}），"
-            "早于此时刻的工作不会被排入；如需按此刻安排，请在铺纸点击「使用当前时间」。"
+            "早于此时刻的工作不会被排入；如需按此刻安排，请在起居点击「使用当前时间」。"
         )
     if not free_defined:
         undefined.append({"type": "free_time_undefined", "id": None, "title": None,
@@ -285,7 +285,7 @@ def calendar_snapshot(payload: object, *, _skip_validate: bool = False) -> dict[
                 "type": "work_shortage", "layers": ["work"],
                 "items": [{"layer": "work", "id": task["id"], "title": task["title"]}],
                 "start": None, "end": _iso(deadline), "minutes": task["estimate_minutes"],
-                "reason": f"尚未过截止，但设定的「开始安排时刻」（{ref_local.month}月{ref_local.day}日 {ref_local.strftime('%H:%M')}）晚于截止时间；请到铺纸切回当前时间后再排。",
+                "reason": f"尚未过截止，但设定的「开始安排时刻」（{ref_local.month}月{ref_local.day}日 {ref_local.strftime('%H:%M')}）晚于截止时间；请到起居切回当前时间后再排。",
             })
         elif deadline > limit:
             entry["state"] = "beyond_horizon"

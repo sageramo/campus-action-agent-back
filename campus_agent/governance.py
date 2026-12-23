@@ -352,7 +352,7 @@ def evaluate_interruption_gate(
             "cost": cost,
             "kind": kind,
             "title": title,
-            "reason": "站内悬空线头默认走静默路经，沉淀到「拾遗清点」等你查看。",
+            "reason": "站内悬空线头默认走静默路经，沉淀到「锦囊清点」等你查看。",
         }
     else:
         score = int(event.get("score") or 40)
@@ -726,10 +726,10 @@ def collect_dropped_threads(
                 "urgency": 60 if bucket == "this_week" else 56,
                 "age_days": days_old,
                 "created_at": anchor_iso,
-                "actions": [{"act": "open_item", "label": "去笔墨补全"}],
+                "actions": [{"act": "open_item", "label": "去诸事补全"}],
             }, bucket)
 
-    # 4. Dormant 草堂拾遗 wishes: continuous cross-week age, bucketed by creation week
+    # 4. Dormant 草堂锦囊 wishes: continuous cross-week age, bucketed by creation week
     for wish in xy.get("wishes") or []:
         if not isinstance(wish, dict) or wish.get("status") != "open":
             continue
@@ -747,7 +747,7 @@ def collect_dropped_threads(
         if age_days >= 5.0 or (goal_hit and age_days >= 1.0):
             days_int = max(1, int(age_days))
             bucket = "this_week" if created_ms >= week_start_ms else "carryover"
-            reason = f"与青云「{goal_hit[:18]}」相关，已放 {days_int} 天" if goal_hit else f"在「拾遗」放了 {days_int} 天，尚未安排"
+            reason = f"与青云「{goal_hit[:18]}」相关，已放 {days_int} 天" if goal_hit else f"在「锦囊」放了 {days_int} 天，尚未安排"
             created_iso = datetime.fromtimestamp(created_ms / 1000, tz=zone).replace(microsecond=0).isoformat()
             _emit({
                 "id": f"dt-wish-{wish.get('id')}",

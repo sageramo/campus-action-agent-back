@@ -194,8 +194,8 @@ class GovernanceTests(unittest.TestCase):
             **prev_xieyi,
             "notes": prev_xieyi["notes"] + [{"id": "cur-n", "date": "2026-12-10", "slot": "chen", "title": "周四未勾手札", "done": False}],
             "wishes": [
-                {"id": "prev-edge-w", "title": "上周最后时刻拾遗", "kind": "note", "status": "open", "createdAt": int(proactive._instant("2026-12-06T23:59:00+08:00", "pw").timestamp() * 1000)},
-                {"id": "cur-w", "title": "周一新建拾遗", "kind": "note", "status": "open", "createdAt": int(proactive._instant("2026-12-07T00:00:00+08:00", "cw").timestamp() * 1000)},
+                {"id": "prev-edge-w", "title": "上周最后时刻锦囊", "kind": "note", "status": "open", "createdAt": int(proactive._instant("2026-12-06T23:59:00+08:00", "pw").timestamp() * 1000)},
+                {"id": "cur-w", "title": "周一新建锦囊", "kind": "note", "status": "open", "createdAt": int(proactive._instant("2026-12-07T00:00:00+08:00", "cw").timestamp() * 1000)},
             ],
         }
         sun_threads = detect_dropped_threads(mixed_snap, mixed_xieyi, [], sun_ms)

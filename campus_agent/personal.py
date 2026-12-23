@@ -297,7 +297,7 @@ def personal_item(
     """
     explicit = MARKER.match(sentence)
     if not explicit and lone and RECURRING.match(sentence) and GOING.search(sentence):
-        raise ValueError("固定课表或例会请在铺纸里添加。")
+        raise ValueError("固定课表或例会请在起居里添加。")
     if not explicit and inherited_day is None and (NOTICEY.search(sentence) or not lone or not COLLOQUIAL.match(sentence)):
         return None
     if NEGATION_RE.search(sentence) and not CONTRAST_RE.search(sentence):
@@ -366,7 +366,7 @@ def personal_item(
     if not title:
         raise ValueError("请补上要记录的事项名称。")
     if RECURRING.search(sentence):
-        raise ValueError("这句话包含重复安排。固定课表或例会请在铺纸里添加。")
+        raise ValueError("这句话包含重复安排。固定课表或例会请在起居里添加。")
     minutes = None
     if durations:
         try:
@@ -406,7 +406,7 @@ def personal_item(
                 end = _at(base_day, clock_value(clocks[0], rel_period))
                 if end <= start:
                     raise ValueError("结束须晚于开始，跨午夜请写明次日")
-                notes.append(f"开始时刻按「{p_label}」默认 {p_start_c[0]:02d}:{p_start_c[1]:02d} 计，可在笔墨微调。")
+                notes.append(f"开始时刻按「{p_label}」默认 {p_start_c[0]:02d}:{p_start_c[1]:02d} 计，可在诸事微调。")
             elif r_kind == "c2p":
                 assert p_end_c is not None
                 start = _at(base_day, clock_value(clocks[0], rel_period))
@@ -414,13 +414,13 @@ def personal_item(
                 end = _at(base_day, end_c)
                 if end <= start:
                     raise ValueError("结束须晚于开始，跨午夜请写明次日")
-                notes.append(f"结束时刻按「{p_label}」默认 {end_c[0]:02d}:{end_c[1]:02d} 计，可在笔墨微调。")
+                notes.append(f"结束时刻按「{p_label}」默认 {end_c[0]:02d}:{end_c[1]:02d} 计，可在诸事微调。")
             else:
                 assert p_start_c is not None and p_end_c is not None
                 start = _at(base_day, p_start_c)
                 end = _at(base_day, p_end_c)
                 notes.append(
-                    f"起止按「{p_label}」默认 {p_start_c[0]:02d}:{p_start_c[1]:02d}–{p_end_c[0]:02d}:{p_end_c[1]:02d} 计，可在笔墨微调。"
+                    f"起止按「{p_label}」默认 {p_start_c[0]:02d}:{p_start_c[1]:02d}–{p_end_c[0]:02d}:{p_end_c[1]:02d} 计，可在诸事微调。"
                 )
         elif clocks:
             relative = dates[0]["rel"] if dates else None
@@ -464,7 +464,7 @@ def personal_item(
             if not before:
                 earliest = _at(day, p_start).isoformat()
             notes.append(
-                f"按{p_label}时段（{p_start[0]:02d}:{p_start[1]:02d}–{p_end[0]:02d}:{p_end[1]:02d}）限定，可在笔墨修改具体时刻。"
+                f"按{p_label}时段（{p_start[0]:02d}:{p_start[1]:02d}–{p_end[0]:02d}:{p_end[1]:02d}）限定，可在诸事修改具体时刻。"
             )
         else:
             deadline = _at(day, (23, 59, 0))
@@ -477,7 +477,7 @@ def personal_item(
         if start_of_day < deadline:
             earliest = start_of_day.isoformat()
     if deadline is None and len(notes) == 1:
-        notes.append("没说哪天，先记作待书；可以在笔墨里选一天。")
+        notes.append("没说哪天，先记作待书；可以在诸事里选一天。")
     task = {"id": _id("t"), "title": title, "deadline_at": deadline.isoformat() if deadline else None, "estimate_minutes": minutes, "splittable": True,
             "min_block_minutes": None, "earliest_start_at": earliest, "priority": None, "status": "active", "location": inline_location,
             "materials": [], "source_id": source_id, "evidence": evidence, "notes": notes, "created_at": created_iso}

@@ -5,6 +5,7 @@ stays 100% deterministic; optional model mode only drafts milestone phrasing ins
 """
 from __future__ import annotations
 
+from calendar import monthrange
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 import hashlib
@@ -271,7 +272,7 @@ def recompute_feedback_metrics(
             "code": "overdue_tasks",
             "level": "warn",
             "title": f"当前有 {overdue} 项已过截止待清零",
-            "detail": "存在未消化的逾期任务，建议在「研墨」使用重排或在「笔墨」调整截止日期，避免继续挤压本周留白。",
+            "detail": "存在未消化的逾期任务，建议在「研墨」使用重排或在「诸事」调整截止日期，避免继续挤压本周留白。",
             "action_hint": "先清理逾期项再接新承诺",
         })
     if study_28d >= 60 and goal_phrases and goal_alignment_pct < 40:
@@ -318,25 +319,45 @@ def _extract_available_weekly_minutes(snapshot: dict[str, Any] | None, now_iso: 
     return int(cap.get("available_minutes") or 0)
 
 
-def _deterministic_milestones(goal_title: str, horizon: str, weekly_minutes: int) -> list[dict[str, Any]]:
+# 没有模型时按志向的样子拆四步；和前端 sice-agent.js 的 STEP_WORDS 一致
+STEP_WORDS = (
+    (re.compile(r"考|复习|六级|四级|期末|期中|雅思|托福|刷题"), ("做一套摸摸底，找出弱的几块", "把弱的几块补一遍", "掐着时间再做一套", "只看错题，收个尾")),
+    (re.compile(r"论文|报告|综述|初稿|写"), ("列出提纲，定下要回答的问题", "先写最难的那一节", "把全文连起来", "隔一天再读一遍，改定")),
+    (re.compile(r"跑|健身|锻炼|减肥|游泳|打球|瘦"), ("定下哪几天去", "先去一次，轻一点", "照着定的日子去", "看看身体的反应，调一调")),
+    (re.compile(r"学|读|看|课|书|教程|讲"), ("翻一遍目录，挑出要学的", "学第一块，做一点练习", "学完剩下的，记下不懂的", "合上书，自己讲一遍")),
+    (re.compile(r"赛|项目|做|开发|网站|程序|机器人|参加|搭"), ("弄清要求，列出要做的几件", "先做出能跑的最小一版", "补上最缺的那一块", "找人看一遍，改完交出去")),
+)
+STEP_REST = ("想清楚做到什么样算成", "动手做第一块", "做完剩下的", "从头看一遍，收个尾")
+
+
+def _step_weeks(horizon: str, now_iso: str | None) -> list[int]:
+    """Weekly goals stay in this week, monthly ones spread to the end of the month, term goals over six weeks."""
+    if horizon == "week":
+        span = 0
+    elif horizon == "month":
+        try:
+            at = datetime.fromisoformat(str(now_iso).replace("Z", "+00:00")).astimezone(get_zone("Asia/Shanghai")) if now_iso else datetime.now(get_zone("Asia/Shanghai"))
+        except ValueError:
+            at = datetime.now(get_zone("Asia/Shanghai"))
+        span = min(3, (monthrange(at.year, at.month)[1] - at.day) // 7)
+    else:
+        span = 6
+    return [int(step * span / 3 + 0.5) for step in range(4)]
+
+
+def _deterministic_milestones(goal_title: str, horizon: str, weekly_minutes: int, now_iso: str | None = None) -> list[dict[str, Any]]:
     per_step = max(30, min(180, round(weekly_minutes / 2 / 15) * 15 or 60))
-    span_weeks = 1 if horizon == "week" else (3 if horizon == "month" else 6)
-    templates = [
-        ("明确边界与资料盘点", "chen", 0, f"先梳理「{goal_title}」的核心产出标准与缺口，避免盲目开干。"),
-        ("核心模块推进与初稿", "bu", min(1, span_weeks), f"占用完整下午整块留白，完成「{goal_title}」主体推导或骨架。"),
-        ("联调验证与自查修正", "chen", min(2, span_weeks), f"对照原始要求逐项核验「{goal_title}」，补齐薄弱环节。"),
-        ("阶段交付与复盘归档", "mu", span_weeks, f"收尾整理「{goal_title}」成果并记录实际耗时，校准后续预估。"),
-    ]
+    words = next((names for pattern, names in STEP_WORDS if pattern.search(goal_title)), STEP_REST)
+    weeks = _step_weeks(horizon, now_iso)
     return [
-        {
-            "title": f"{goal_title} · {name}",
-            "week_offset": w_off,
-            "slot": slot,
-            "estimate_minutes": per_step,
-            "rationale": why,
-        }
-        for name, slot, w_off, why in templates
+        {"title": f"{goal_title} · {name}", "week_offset": weeks[index], "slot": ("chen", "bu", "chen", "mu")[index], "estimate_minutes": per_step, "rationale": ""}
+        for index, name in enumerate(words)
     ]
+
+
+def _hours_text(minutes: int) -> str:
+    hours, rest = divmod(int(minutes), 60)
+    return f"{hours} 小时" + (f" {rest} 分" if rest else "") if hours else f"{rest} 分钟"
 
 
 def decompose_goal(payload: object, *, profile: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -361,7 +382,7 @@ def decompose_goal(payload: object, *, profile: dict[str, Any] | None = None) ->
     now_raw = payload.get("now")
     weekly_available = _extract_available_weekly_minutes(snapshot, now_raw) if snapshot else None
 
-    milestones = _deterministic_milestones(goal_title, horizon, weekly_required)
+    milestones = _deterministic_milestones(goal_title, horizon, weekly_required, now_raw if isinstance(now_raw, str) else None)
     used_model = False
     if mode == "model" and deepseek_status().get("configured"):
         sys_prompt = (
@@ -405,17 +426,16 @@ def decompose_goal(payload: object, *, profile: dict[str, Any] | None = None) ->
     if weekly_available is None:
         feasible = True
         pressure_ratio = 0.0
-        verdict = f"尚未设置作息留白，按每周预估 {weekly_hours:g} 小时生成 {len(milestones)} 个阶段里程碑；去「铺纸」定好作息后可做真实空档校验。"
+        verdict = f"还没定作息，算不出这周空着多少。先按每周 {_hours_text(weekly_required)}拆成了 {len(milestones)} 步。"
     else:
         feasible = weekly_available >= weekly_required
         pressure_ratio = round(weekly_required / max(1, weekly_available), 2)
         if feasible and pressure_ratio <= 0.65:
-            verdict = f"本周真实可用留白 {weekly_available} 分钟，新志向每周约需 {weekly_required} 分钟（占比 {int(pressure_ratio * 100)}%），物理时间充裕，可一键落卷。"
+            verdict = f"这周还空着约 {_hours_text(weekly_available)}，每周给它 {_hours_text(weekly_required)}，放得下。"
         elif feasible:
-            verdict = f"本周剩余留白 {weekly_available} 分钟，占去 {int(pressure_ratio * 100)}% 空间，虽然塞得进但缓冲较紧，建议分周推进。"
+            verdict = f"这周只空着约 {_hours_text(weekly_available)}，它要占去 {int(pressure_ratio * 100)}%。放得下，但别的事就紧了。"
         else:
-            shortfall = weekly_required - weekly_available
-            verdict = f"物理时间过载：本周真实可用留白仅 {weekly_available} 分钟，按每周 {weekly_required} 分钟还差 {shortfall} 分钟，必须延后其他次要任务或降低每周强度。"
+            verdict = f"这周只空着约 {_hours_text(weekly_available)}，还差 {_hours_text(weekly_required - weekly_available)}。少给它一点时间，或者先放下别的。"
 
     return {
         "goal_title": goal_title,
@@ -436,7 +456,7 @@ def simulate_scenarios(payload: object) -> dict[str, Any]:
         raise ValueError("推演请求必须是 JSON 对象")
     snapshot = payload.get("snapshot")
     if not isinstance(snapshot, dict) or not snapshot.get("daily_window"):
-        raise ValueError("请先在「铺纸」设置每日作息范围后再进行方案推演。")
+        raise ValueError("请先在「起居」设置每日作息范围后再进行方案推演。")
     validate_snapshot_v3(snapshot)
     scenarios_raw = payload.get("scenarios")
     if not isinstance(scenarios_raw, list) or not (1 <= len(scenarios_raw) <= 3):
@@ -521,11 +541,11 @@ def simulate_scenarios(payload: object) -> dict[str, Any]:
 
         delta = rem_free - base_free
         if shortfall > 0:
-            summary = f"排不下：还差 {shortfall} 分钟空白；剩余总留白缩至 {rem_free} 分钟（变化 {delta} 分钟），新增 {new_conflicts} 处叠墨。"
+            summary = f"排不下，还差 {_hours_text(shortfall)}。" + (f"而且有 {new_conflicts} 处和别的安排撞上。" if new_conflicts else "")
         elif new_conflicts > 0:
-            summary = f"虽然总时长够，但固定时段撞出 {new_conflicts} 处叠墨，需取舍原有安排。"
+            summary = f"时间够，但有 {new_conflicts} 处和别的安排撞上，得挪开一个。"
         else:
-            summary = f"本周可容纳：投入 {needed_mins} 分钟后仍剩 {rem_free} 分钟留白（最长连续 {longest} 分钟），状态{pressure}。"
+            summary = f"排得下，之后还空着约 {_hours_text(rem_free)}。"
 
         results.append({
             "id": _clean_str(item.get("id"), 40) or f"sc-{idx + 1}",

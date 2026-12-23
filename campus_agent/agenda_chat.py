@@ -9,7 +9,9 @@ With `snapshot` (and optional `now`), the model can invoke five deterministic to
   4. `propose_update(target_hint, selector, action, ...)` -> server-resolved update/complete/cancel draft + impact.
   5. `propose_state(state_kind, ...)` -> validated focus-window or replan draft (energy / rest / disruption).
 
-The raw snapshot is never sent to the model; the model translates casual natural language into
+With `desk` (agenda_chat_steward_v1) the model speaks as 研墨, steward of the whole workbench: it also gets the
+product guide plus titles and times derived from the snapshot (steward.py), and may name a card to show, a page to
+open or one small errand, all checked against fixed lists. Without `desk`, no snapshot content reaches the model; the model translates casual natural language into
 typed arguments, while the deterministic server resolves targets, validates every timestamp,
 computes conflict/free-time impact on a detached preview snapshot, and leaves final commitment
 strictly to the user's confirmation click.
@@ -35,6 +37,7 @@ from .layer_import import _id, _source
 from .layers import calendar_snapshot, validate_snapshot_v3
 from .notice_diff import _best_match, _latest_unambiguous_target, _net_free_minutes, _parse_clock_str
 from .snapshot import _instant
+from .steward import ANSWER_VOICE, GUIDE, TOOLS_HEAD, clean_desk, clean_extras
 from .time_utils import get_zone, parse_dt
 
 SYSTEM = """你是司序，在研磨里和大学生聊天。自然、简洁地接住对话，通常两三句，必要时追问。
@@ -99,7 +102,11 @@ ANSWER_SYSTEM = """你是司序，在研墨里用后端工具返回的真实校�
 5. 语气自然、简洁、有同理心，控制在 2–5 句，不用 Markdown 列表堆砌。
 只输出 JSON 对象 {"reply":"回复内容"}。"""
 
-ALLOWED_CHAT_KEYS = {"mode", "messages", "snapshot", "now", "profile"}
+# 研墨：总说明 + 直接回答的写法 + 同一套日程工具（从“工具 1”起一字不改，规则只有一份）。
+STEWARD_SYSTEM = GUIDE + "\n\n" + TOOLS_HEAD + TOOL_SYSTEM[TOOL_SYSTEM.index("工具 1："):]
+STEWARD_ANSWER = ANSWER_VOICE + ANSWER_SYSTEM[ANSWER_SYSTEM.index("要求："):]
+
+ALLOWED_CHAT_KEYS = {"mode", "messages", "snapshot", "now", "profile", "desk"}
 
 
 def _compact_profile(raw: object) -> dict[str, Any] | None:
@@ -821,13 +828,17 @@ def agenda_chat(payload: dict) -> dict:
     }
     if user_profile:
         step1_input["user_profile"] = user_profile
-    first = chat_json(TOOL_SYSTEM, json.dumps(step1_input, ensure_ascii=False), max_tokens=650)
+    desk = clean_desk(payload["desk"], snapshot, now_local) if payload.get("desk") is not None else None
+    if desk is not None:
+        step1_input["desk"] = desk
+    answer_system = STEWARD_ANSWER if desk is not None else ANSWER_SYSTEM
+    first = chat_json(STEWARD_SYSTEM if desk is not None else TOOL_SYSTEM, json.dumps(step1_input, ensure_ascii=False), max_tokens=700)
     if not isinstance(first, dict):
         raise ExtractionServiceError("聊天模型没有返回可用的回复。", 502, "model_invalid_chat")
 
     tool_name = first.get("tool")
     if not tool_name:
-        return {"reply": _require_reply(first)}
+        return {"reply": _require_reply(first), **(clean_extras(first) if desk is not None else {})}
 
     if not isinstance(tool_name, str) or tool_name not in SUPPORTED_TOOLS:
         raise ExtractionServiceError("聊天模型请求了不支持的工具。", 502, "model_invalid_chat")
@@ -859,7 +870,7 @@ def agenda_chat(payload: dict) -> dict:
         }
         if proposal_error:
             step2_payload["proposal_error"] = proposal_error
-        second = chat_json(ANSWER_SYSTEM, json.dumps(step2_payload, ensure_ascii=False), max_tokens=650)
+        second = chat_json(answer_system, json.dumps(step2_payload, ensure_ascii=False), max_tokens=650)
         out: dict[str, Any] = {"reply": _require_reply(second)}
         if proposal is not None:
             out["proposal"] = proposal
@@ -918,5 +929,5 @@ def agenda_chat(payload: dict) -> dict:
     if missing_note:
         step2_input["missing_duration_note"] = missing_note
 
-    second = chat_json(ANSWER_SYSTEM, json.dumps(step2_input, ensure_ascii=False), max_tokens=650)
+    second = chat_json(answer_system, json.dumps(step2_input, ensure_ascii=False), max_tokens=650)
     return {"reply": _require_reply(second), "capacity": tool_result}

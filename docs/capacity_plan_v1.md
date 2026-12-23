@@ -130,7 +130,7 @@
 
 - 请求字段：`mode: "model"`、`messages`（1–9 条交替对话，末条为 `user`）、可选 `snapshot`（v3 快照）、可选 `now`（RFC3339 时刻）。
 - **向后兼容**：未传 `snapshot` 时与 `agenda_chat_v1` 完全一致，仅返回 `{"reply": "..."}`。
-- **隐私与确定性**：传入 `snapshot` 时，原始清单**不发给模型**；后端向模型提供两个只读工具：
+- **隐私与确定性**：传入 `snapshot` 时，原始清单**不发给模型**；只有请求带 `desk`（研墨，`agenda_chat_steward_v1`）时，服务端从快照摘出近两周日程的标题、时间与地点给模型看，生活记录、学业与笔记不在其内；后端向模型提供两个只读工具：
   1. `check_capacity(scope)`：计算范围内剩余留白、最长连续空档与可用空档列表（返回 `tool: "check_capacity"`）。
   2. `plan_activities(scope, activities, reserve_rest_minutes)`：直接调用 `plan_capacity`，与 `POST /api/v3/capacity/plan` 数值完全一致（返回 `tool: "plan_activities"`）。
 - 口语换算引导：「半天 / 一上午 / 一下午」= 240 分钟，「一晚上 / 半晚」= 180 分钟；若用户未给活动时长，模型调用 `check_capacity` 报出真实空档并只追问一句（例如「出去玩大概几个小时？」）。

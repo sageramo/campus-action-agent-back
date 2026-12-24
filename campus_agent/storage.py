@@ -251,6 +251,13 @@ _SCHEMA_STATEMENTS = [
         created_at TEXT NOT NULL,
         resolved_at TEXT
     )""",
+    # 培养方案与修读记录：整份一行，版本号自成一套，不和工作区共用（见 academic_record.py）。
+    """CREATE TABLE IF NOT EXISTS academic_records (
+        user_id TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL,
+        data_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
     # 六司：每条记录在用户设备上加密，这里只有密文与逻辑时钟（见 life_vault.py）。
     """CREATE TABLE IF NOT EXISTS life_vaults (
         user_id TEXT PRIMARY KEY,
